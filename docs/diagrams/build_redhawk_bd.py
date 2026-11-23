@@ -15,9 +15,8 @@ second ACI instance) is preserved.
 """
 import argparse, base64, os, sys, html
 
-SKILL = ("/home/ospl/.claude/skills/synced/"
-         "f58a9748-1fab-44c0-84d9-2d64487b5b8e_79937046-a967-436a-80ee-ebea1dd77e5d/"
-         "pro-draw-io-bd")
+SKILL = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                     "..", "..", "..", "tools", "pro_draw_io_bd"))
 sys.path.insert(0, os.path.join(SKILL, "scripts"))
 from osl_route import Rect, route
 
