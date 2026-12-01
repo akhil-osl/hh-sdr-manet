@@ -85,8 +85,9 @@ bool hh_ring_mac_tx(void *ctx, const hh_slot_pos_t *pos, const uint8_t *pdu, siz
     return true;
 }
 
-/* Position for a received frame: superframe and slot from the descriptor, the
- * frame inside the superframe from the clock, because the descriptor has none. */
+/* Position for a received frame. With a valid receive slot: superframe and slot from the descriptor,
+ * the frame inside the superframe from the clock, because the descriptor has none. Without it: the
+ * whole position from this radio's clock, marked slot_unknown. */
 static void rx_pos(const hh_slot_t *s, const hh_ring_rx_desc_t *d, hh_slot_pos_t *pos)
 {
     const hh_slot_config_t *c = &s->cfg;
@@ -95,6 +96,15 @@ static void rx_pos(const hh_slot_t *s, const hh_ring_rx_desc_t *d, hh_slot_pos_t
     hh_time_ms_t now = hh_now(s->clock);
     uint64_t abs_now = now >= c->epoch_ms ? (now - c->epoch_ms) / c->slot_ms : 0;
 
+    if (!(d->metric_flags & HH_RING_M_SLOT_VALID)) {
+        pos->abs_slot = abs_now;
+        pos->superframe = (uint32_t)(abs_now / per_super);
+        pos->frame = (uint16_t)((abs_now % per_super) / per_frame);
+        pos->slot = (uint16_t)(abs_now % per_frame);
+        pos->slot_unknown = true;
+        return;
+    }
+    pos->slot_unknown = false;
     pos->superframe = d->superframe;
     pos->slot = d->slot_in_frame;
     pos->frame = (uint16_t)((abs_now % per_super) / per_frame);
@@ -132,6 +142,10 @@ uint32_t hh_ring_mac_poll(hh_ring_mac_t *m)
                 }
             }
             rx_pos(m->slot, &d, &pos);
+            if (!(d.metric_flags & HH_RING_M_SLOT_VALID)) m->st.rx_slot_unknown++;
+            if (d.slot_in_frame < 64u) m->st.rx_slot_seen |= 1ull << d.slot_in_frame;
+            m->st.rx_slot_last = d.slot_in_frame;
+            m->st.rx_super_last = d.superframe;
             hh_slot_receive(m->slot, &pos, s.frame, len);
             m->st.rx_frames++;
             n++;

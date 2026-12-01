@@ -17,6 +17,7 @@ typedef struct {
     uint64_t rx_full;    /* RX ring full: frame dropped, as the PL does */
     uint64_t too_big;    /* frame longer than a slot of either ring: dropped */
     uint32_t rx_seq;     /* sequence written into the RX descriptors */
+    int      no_slot;    /* leave slot and superframe at 0 with the valid bit clear, as the board build does */
 } relay_dir_t;
 
 /* Moves up to max frames from the TX ring of one region to the RX ring of the

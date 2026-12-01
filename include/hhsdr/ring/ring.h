@@ -50,6 +50,8 @@
 #define HH_RING_M_GAIN_VALID   0x0004u
 #define HH_RING_M_ARRIVAL_VALID 0x0008u
 #define HH_RING_M_RSSI_CALIB   0x0010u
+/* slot_in_frame and superframe carry the real receive time. Clear: both are 0 and say nothing. */
+#define HH_RING_M_SLOT_VALID   0x0020u
 
 /* Traffic classes carried in the TX descriptor. */
 #define HH_RING_CLASS_CONTROL   0u

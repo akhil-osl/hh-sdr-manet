@@ -177,6 +177,7 @@ static void pos_for(const hh_slot_t *s, uint64_t abs, hh_slot_pos_t *pos)
     pos->superframe = (uint32_t)(abs / per_super);
     pos->frame = (uint16_t)((abs % per_super) / per_frame);
     pos->slot = (uint16_t)(abs % per_frame);
+    pos->slot_unknown = false;
 }
 
 /* Fills pos for the slot the clock is in now. False before the epoch. */

@@ -131,6 +131,7 @@ typedef struct {
     uint32_t table_full;
     uint32_t lapsed_grants;
     uint32_t bad_commands;
+    uint32_t wrong_slot;     /* requests heard outside an entry slot, with a known receive slot */
     uint32_t unknown_commands;
     uint32_t aged_out;       /* slot owners dropped after t_age */
     uint32_t conflicts;      /* own slots given up to a lower node id */

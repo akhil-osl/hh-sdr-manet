@@ -40,6 +40,7 @@ static hh_slot_pos_t pos_of(uint64_t abs)
     p.superframe = (uint32_t)(abs / SUPER);
     p.frame = (uint16_t)((abs % SUPER) / SPF);
     p.slot = (uint16_t)(abs % SPF);
+    p.slot_unknown = false;
     return p;
 }
 
@@ -546,12 +547,43 @@ static void test_member_rejects_and_refusals(void)
     c = request(2, ALL_FREE, 1);
     deliver(&m, t - 4, 8, HH_PDU_ADDR_BROADCAST, &c, &act);      /* not an entry slot */
     HH_ASSERT(!take(&m, t + 2, &r, &dst));
-    HH_ASSERT_EQ_INT((int)m.st.bad_commands, 1);
+    HH_ASSERT_EQ_INT((int)m.st.wrong_slot, 1);
+    HH_ASSERT_EQ_INT((int)m.st.bad_commands, 0);
 
     c = request(3, ALL_FREE, 0);                                 /* asks for no slot */
     deliver(&m, t + SPF, 9, HH_PDU_ADDR_BROADCAST, &c, &act);
     HH_ASSERT(take(&m, t + SPF + 1, &r, &dst));
     HH_ASSERT_EQ_INT(r.u.reject.reason, HH_ENTRY_REJECT_BAD_REQUEST);
+}
+
+/* A request outside an entry slot is refused when the receive slot is known and taken when it is unknown. */
+static void test_member_request_with_unknown_slot(void)
+{
+    hh_entry_t m;
+    hh_entry_cmd_t c, r;
+    hh_entry_act_t act;
+    uint8_t b[HH_ENTRY_CMD_MAX];
+    size_t n = 0;
+    uint16_t dst;
+    uint64_t t = 7u * SUPER + ENTRY_SLOT - 4;                    /* not an entry slot */
+    uint64_t own = (t / SPF + 1) * SPF;                          /* slot 0 of the next frame: this radio's own */
+    hh_slot_pos_t p = pos_of(t);
+
+    make(&m, 1, 1u << 0, 1);
+    c = request(2, ALL_FREE, 1);
+    HH_ASSERT_OK(hh_entry_cmd_encode(&c, b, sizeof b, &n));
+    hh_entry_on_command(&m, &p, 8, HH_PDU_ADDR_BROADCAST, b, n, &act);
+    HH_ASSERT_EQ_INT((int)m.st.wrong_slot, 1);
+    HH_ASSERT_EQ_INT((int)m.st.requests_rx, 0);
+    HH_ASSERT(!take(&m, own, &r, &dst));
+
+    p.slot_unknown = true;
+    hh_entry_on_command(&m, &p, 8, HH_PDU_ADDR_BROADCAST, b, n, &act);
+    HH_ASSERT_EQ_INT((int)m.st.wrong_slot, 1);
+    HH_ASSERT_EQ_INT((int)m.st.requests_rx, 1);
+    HH_ASSERT(take(&m, own, &r, &dst));
+    HH_ASSERT_EQ_INT(r.id, HH_ENTRY_CMD_GRANT);
+    HH_ASSERT_EQ_INT((int)(hh_entry_provisional(&m) != 0), 1);   /* the granted slot is held */
 }
 
 /* Two members hear a request: the second stays silent once it hears the first answer, and keeps the slot reserved. */
@@ -1011,6 +1043,7 @@ HH_TEST_MAIN_BEGIN("entry")
     HH_RUN(test_member_duplicate_and_no_double_grant);
     HH_RUN(test_member_new_request_releases_old_grant);
     HH_RUN(test_member_rejects_and_refusals);
+    HH_RUN(test_member_request_with_unknown_slot);
     HH_RUN(test_member_arbitration);
     HH_RUN(test_member_grant_lapses_or_is_confirmed);
     HH_RUN(test_leave);
