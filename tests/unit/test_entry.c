@@ -40,6 +40,7 @@ static hh_slot_pos_t pos_of(uint64_t abs)
     p.superframe = (uint32_t)(abs / SUPER);
     p.frame = (uint16_t)((abs % SUPER) / SPF);
     p.slot = (uint16_t)(abs % SPF);
+    p.slot_unknown = false;
     return p;
 }
 

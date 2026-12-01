@@ -48,6 +48,11 @@ typedef struct {
     uint32_t superframe;
     uint16_t frame;      /* within the superframe */
     uint16_t slot;       /* within the frame */
+    /* True when this position comes from a received frame whose descriptor did not say which slot it
+     * arrived in (HH_RING_M_SLOT_VALID clear). abs_slot, superframe, frame and slot are then this MAC's own
+     * clock estimate, good for timing but NOT evidence that the frame was sent in that slot. Decisions
+     * about WHICH slot a frame was heard in must not use them. False (the default) for every other position. */
+    bool     slot_unknown;
 } hh_slot_pos_t;
 
 /* Sends one PDU in the slot named by pos. Returns false if it could not. */

@@ -85,8 +85,10 @@ bool hh_ring_mac_tx(void *ctx, const hh_slot_pos_t *pos, const uint8_t *pdu, siz
     return true;
 }
 
-/* Position for a received frame: superframe and slot from the descriptor, the
- * frame inside the superframe from the clock, because the descriptor has none. */
+/* Position for a received frame. With HH_RING_M_SLOT_VALID set: superframe and slot from the
+ * descriptor, the frame inside the superframe from the clock, because the descriptor has none.
+ * With it clear the descriptor does not know the slot (zeros there are not a receive time): the
+ * position is this MAC's own clock, and slot_unknown tells the receiver not to trust the slot. */
 static void rx_pos(const hh_slot_t *s, const hh_ring_rx_desc_t *d, hh_slot_pos_t *pos)
 {
     const hh_slot_config_t *c = &s->cfg;
@@ -95,10 +97,19 @@ static void rx_pos(const hh_slot_t *s, const hh_ring_rx_desc_t *d, hh_slot_pos_t
     hh_time_ms_t now = hh_now(s->clock);
     uint64_t abs_now = now >= c->epoch_ms ? (now - c->epoch_ms) / c->slot_ms : 0;
 
+    if (!(d->metric_flags & HH_RING_M_SLOT_VALID)) {
+        pos->superframe = (uint32_t)(abs_now / per_super);
+        pos->frame = (uint16_t)((abs_now % per_super) / per_frame);
+        pos->slot = (uint16_t)(abs_now % per_frame);
+        pos->abs_slot = abs_now;
+        pos->slot_unknown = true;
+        return;
+    }
     pos->superframe = d->superframe;
     pos->slot = d->slot_in_frame;
     pos->frame = (uint16_t)((abs_now % per_super) / per_frame);
     pos->abs_slot = (uint64_t)d->superframe * per_super + (uint64_t)pos->frame * per_frame + d->slot_in_frame;
+    pos->slot_unknown = false;
 }
 
 /* Drains the RX ring into the scheduler. */
