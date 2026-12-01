@@ -6,6 +6,7 @@
 #include "hhsdr/ring/mac_driver.h"
 #include "hhsdr/core/log.h"
 #include "fake_pl.h"
+#include "slot_bridge_frames.h"
 #include "hh_test.h"
 #include <stdalign.h>
 #include <string.h>
@@ -146,6 +147,37 @@ static void test_class_is_most_urgent(void)
     HH_ASSERT_EQ_INT(d.traffic_class, HH_RING_CLASS_EMERGENCY);
 }
 
+/* A TAP frame marked EF, AF41 or unmarked reaches the TX ring with the voice, video or data class. */
+static void test_dscp_reaches_ring_class(void)
+{
+    static const struct { uint8_t dscp; uint8_t ring_class; } tab[] = {
+        { 46, HH_RING_CLASS_VOICE }, { 34, HH_RING_CLASS_VIDEO }, { 0, HH_RING_CLASS_DATA },
+    };
+
+    for (unsigned i = 0; i < sizeof tab / sizeof tab[0]; i++) {
+        uint8_t f[14 + 20 + 8 + 40] = { 0 };
+        hh_ring_tx_desc_t d;
+        hh_ring_slot_t s;
+        br_tx_t t;
+
+        reset(16);
+        br_mac_for_node(f, B);                         /* destination link address */
+        br_mac_for_node(f + 6, A);
+        f[12] = 0x08;                                  /* IPv4 */
+        f[14] = 0x45;
+        f[14 + 1] = (uint8_t)(tab[i].dscp << 2);
+        f[14 + 9] = 17;                                /* UDP, not the routing port */
+        f[34 + 2] = 0x13; f[34 + 3] = 0x89;            /* port 5001 */
+        HH_ASSERT_EQ_INT(br_from_eth(f, sizeof f, &t), BR_OK);
+        HH_ASSERT_EQ_INT(hh_mac_send(&na.mac, t.kind, t.cls, t.dst, 0, t.ip, t.ip_len), HH_MAC_ACCEPTED);
+        run_ms(&na, 1);
+        HH_ASSERT_OK(peek_tx(&na, &d));
+        HH_ASSERT_EQ_INT(d.traffic_class, tab[i].ring_class);
+        hh_ring_consume_peek(&na.region.tx, &s);
+        hh_ring_consume_release(&na.region.tx, &s, 0);
+    }
+}
+
 /* A PDU built in the last frame of a superframe is targeted at frame 0 of the next. */
 static void test_target_wraps_superframe(void)
 {
@@ -197,6 +229,9 @@ static void test_end_to_end(void)
     t_now = EPOCH + FRAME_MS;                        /* B hears it in frame 1, slot 0 */
     HH_ASSERT_OK(fake_pl_receive(&nb.pl, &nb.region, out.bytes, out.length, &meta));
     HH_ASSERT_EQ_INT(hh_ring_mac_poll(&nb.drv), 1);
+    HH_ASSERT_EQ_INT(nb.drv.st.rx_slot_unknown, 1);               /* the fake PL set no valid-slot bit */
+    HH_ASSERT_EQ_INT(nb.drv.st.rx_slot_seen, 1);                  /* only slot 0 was reported */
+    HH_ASSERT_EQ_INT(nb.drv.st.rx_slot_last, 0);
     HH_ASSERT_EQ_INT(nb.n_got, 1);
     HH_ASSERT_EQ_INT(nb.got[0].src, A);
     HH_ASSERT_EQ_INT(nb.got[0].len, sizeof pay);
@@ -306,6 +341,7 @@ static void test_args(void)
 HH_TEST_MAIN_BEGIN("ring_mac")
     HH_RUN(test_tx_descriptor);
     HH_RUN(test_class_is_most_urgent);
+    HH_RUN(test_dscp_reaches_ring_class);
     HH_RUN(test_target_wraps_superframe);
     HH_RUN(test_tx_ring_full);
     HH_RUN(test_end_to_end);

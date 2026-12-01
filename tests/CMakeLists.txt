@@ -87,7 +87,7 @@ target_link_libraries(test_ring_pull PRIVATE hhfakepl hhsdr_mac)
 add_test(NAME test_ring_pull COMMAND test_ring_pull)
 
 add_executable(test_ring_mac unit/test_ring_mac.c)
-target_link_libraries(test_ring_mac PRIVATE hhsdr_ring_mac hhfakepl)
+target_link_libraries(test_ring_mac PRIVATE hhsdr_ring_mac hhfakepl hhbridgeframes)
 add_test(NAME test_ring_mac COMMAND test_ring_mac)
 
 # Ring-based multi-node test network. Test infrastructure, never linked into production.
@@ -159,8 +159,16 @@ add_executable(hh-ring-relay ${CMAKE_SOURCE_DIR}/tools/node/hh_ring_relay.c)
 target_link_libraries(hh-ring-relay PRIVATE hhnoderelay hhsdr_ring_shm)
 set_target_properties(hh-ring-relay PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
+add_library(hhnodestatus STATIC ${CMAKE_SOURCE_DIR}/tools/node/node_status.c)
+target_include_directories(hhnodestatus PUBLIC ${CMAKE_SOURCE_DIR}/tools/node)
+target_link_libraries(hhnodestatus PUBLIC hhsdr_mac)
+
+add_executable(test_node_status unit/test_node_status.c)
+target_link_libraries(test_node_status PRIVATE hhnodestatus)
+add_test(NAME test_node_status COMMAND test_node_status)
+
 add_executable(hh-node ${CMAKE_SOURCE_DIR}/tools/node/hh_node.c)
-target_link_libraries(hh-node PRIVATE hhsdr_ring_mac hhsdr_ring_shm hhbridgeframes)
+target_link_libraries(hh-node PRIVATE hhsdr_ring_mac hhsdr_ring_shm hhbridgeframes hhnodestatus)
 set_target_properties(hh-node PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 add_executable(test_slot unit/test_slot.c)
