@@ -547,7 +547,8 @@ static void test_member_rejects_and_refusals(void)
     c = request(2, ALL_FREE, 1);
     deliver(&m, t - 4, 8, HH_PDU_ADDR_BROADCAST, &c, &act);      /* not an entry slot */
     HH_ASSERT(!take(&m, t + 2, &r, &dst));
-    HH_ASSERT_EQ_INT((int)m.st.bad_commands, 1);
+    HH_ASSERT_EQ_INT((int)m.st.wrong_slot, 1);                   /* a known slot that is not an entry slot */
+    HH_ASSERT_EQ_INT((int)m.st.bad_commands, 0);
 
     c = request(3, ALL_FREE, 0);                                 /* asks for no slot */
     deliver(&m, t + SPF, 9, HH_PDU_ADDR_BROADCAST, &c, &act);
