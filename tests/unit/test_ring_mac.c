@@ -5,6 +5,7 @@
  */
 #include "hhsdr/ring/mac_driver.h"
 #include "hhsdr/core/log.h"
+#include "hhsdr/mac/entry.h"
 #include "fake_pl.h"
 #include "hh_test.h"
 #include <stdalign.h>
@@ -289,6 +290,62 @@ static void test_fixed_width(void)
     HH_ASSERT_EQ_INT(hh_ring_view_used(&nb.region.rx), 0);
 }
 
+/* Join request vector D (MAC frame specification v2 part 6), as it is on the air with its CRC-32. The fake PL
+ * checks and strips the CRC the way the real PL does, so the MAC sees the PDU without it. */
+static const uint8_t req_pdu[] = {
+    0x41, 0xA8, 0x01, 0x10, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x20, 0xFF, 0xFF, 0x0B, 0x00, 0x01, 0xE7, 0x91, 0x3C, 0x5A, 0x01, 0x01, 0x03, 0xDE, 0xFD,
+    0x0F, 0xE2, 0x55, 0x5B, 0x6A };
+
+/* A join request comes through the RX ring into a member's entry logic. What the descriptor says about the
+ * receive slot decides: flag clear = unknown, taken; flag set and an entry slot, taken; flag set and another
+ * slot, refused. The old behaviour (zeros read as slot 0) is the flag set with slot 0. */
+static void test_request_receive_slot(void)
+{
+    enum { ENTRY = 19 };
+    hh_slot_config_t sc;
+    hh_entry_t e;
+    hh_entry_params_t ep;
+    hh_ring_rx_desc_t meta;
+
+    reset(16);
+    sc = na.slot.cfg;
+    sc.entry_slots = 1ull << ENTRY;
+    HH_ASSERT_OK(hh_slot_init(&na.slot, &sc, &vclock, &na.mac, hh_ring_mac_tx, &na.drv));
+    HH_ASSERT_OK(hh_ring_mac_init(&na.drv, &na.region, &na.slot, 1));
+    hh_entry_params_default(&ep);
+    ep.n_found = 0;
+    HH_ASSERT_OK(hh_entry_init(&e, &ep, &sc, 1));
+    HH_ASSERT_OK(hh_slot_attach_entry(&na.slot, &e));
+    t_now = EPOCH + 7;                                           /* this MAC's own clock is in slot 7 */
+
+    memset(&meta, 0, sizeof meta);                               /* 1. unknown: flag clear, zeros */
+    HH_ASSERT_OK(fake_pl_receive(&na.pl, &na.region, req_pdu, sizeof req_pdu, &meta));
+    HH_ASSERT_EQ_INT(hh_ring_mac_poll(&na.drv), 1);
+    HH_ASSERT_EQ_INT((int)na.slot.st.rx_bad, 0);
+    HH_ASSERT_EQ_INT((int)e.st.requests_rx, 1);
+    HH_ASSERT_EQ_INT((int)e.st.wrong_slot, 0);
+
+    meta.metric_flags = HH_RING_M_SLOT_VALID;                    /* 2. known slot 7: not an entry slot */
+    meta.slot_in_frame = 7;
+    HH_ASSERT_OK(fake_pl_receive(&na.pl, &na.region, req_pdu, sizeof req_pdu, &meta));
+    HH_ASSERT_EQ_INT(hh_ring_mac_poll(&na.drv), 1);
+    HH_ASSERT_EQ_INT((int)e.st.wrong_slot, 1);
+    HH_ASSERT_EQ_INT((int)e.st.requests_rx, 1);
+
+    meta.slot_in_frame = 0;                                      /* 3. the old board behaviour: zeros presented as slot 0 */
+    HH_ASSERT_OK(fake_pl_receive(&na.pl, &na.region, req_pdu, sizeof req_pdu, &meta));
+    HH_ASSERT_EQ_INT(hh_ring_mac_poll(&na.drv), 1);
+    HH_ASSERT_EQ_INT((int)e.st.wrong_slot, 2);                   /* refused: this is the reported failure */
+    HH_ASSERT_EQ_INT((int)e.st.requests_rx, 1);
+
+    meta.slot_in_frame = ENTRY;                                  /* 4. known entry slot */
+    HH_ASSERT_OK(fake_pl_receive(&na.pl, &na.region, req_pdu, sizeof req_pdu, &meta));
+    HH_ASSERT_EQ_INT(hh_ring_mac_poll(&na.drv), 1);
+    HH_ASSERT_EQ_INT((int)e.st.requests_rx, 2);
+    HH_ASSERT_EQ_INT((int)e.st.wrong_slot, 2);
+}
+
 /* Bad arguments are refused. */
 static void test_args(void)
 {
@@ -311,5 +368,6 @@ HH_TEST_MAIN_BEGIN("ring_mac")
     HH_RUN(test_end_to_end);
     HH_RUN(test_rx_drops);
     HH_RUN(test_fixed_width);
+    HH_RUN(test_request_receive_slot);
     HH_RUN(test_args);
 HH_TEST_MAIN_END()

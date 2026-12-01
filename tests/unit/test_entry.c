@@ -529,6 +529,58 @@ static void test_member_new_request_releases_old_grant(void)
 }
 
 /* Full net, a request outside an entry slot, and a bad bitmap length. */
+/* The slot a request is heard in decides only when it is KNOWN. A frame whose descriptor could not tell
+ * the receive slot (slot_unknown) is taken, as it must be when the radio side writes zeros: a zero is
+ * slot 0, no entry slot, and a member that trusted it refused every request. */
+static void test_member_request_with_unknown_slot(void)
+{
+    hh_entry_t m, q;
+    hh_entry_cmd_t c, r;
+    hh_entry_act_t act;
+    hh_slot_pos_t p;
+    uint8_t b[HH_ENTRY_CMD_MAX];
+    size_t n = 0;
+    uint16_t dst;
+    uint64_t t = 7u * SUPER + ENTRY_SLOT;
+
+    make(&m, 1, 1u << 0, 1);
+    c = request(1, ALL_FREE, 1);
+    HH_ASSERT_OK(hh_entry_cmd_encode(&c, b, sizeof b, &n));
+    p = pos_of(t - 4);                                           /* slot 15: not an entry slot */
+    p.slot_unknown = true;
+    hh_entry_on_command(&m, &p, 8, HH_PDU_ADDR_BROADCAST, b, n, &act);
+    HH_ASSERT(take(&m, t + 1, &r, &dst));                        /* taken and answered with a grant */
+    HH_ASSERT_EQ_INT(r.id, HH_ENTRY_CMD_GRANT);
+    HH_ASSERT_EQ_INT((int)m.st.requests_rx, 1);
+    HH_ASSERT_EQ_INT((int)m.st.wrong_slot, 0);
+    HH_ASSERT_EQ_INT((int)m.st.bad_commands, 0);
+
+    c = request(2, ALL_FREE, 1);                                 /* the same position, but KNOWN: refused */
+    HH_ASSERT_OK(hh_entry_cmd_encode(&c, b, sizeof b, &n));
+    p.slot_unknown = false;
+    hh_entry_on_command(&m, &p, 9, HH_PDU_ADDR_BROADCAST, b, n, &act);
+    HH_ASSERT(!take(&m, t + 2, &r, &dst));
+    HH_ASSERT_EQ_INT((int)m.st.wrong_slot, 1);
+    HH_ASSERT_EQ_INT((int)m.st.requests_rx, 1);
+
+    c = request(3, ALL_FREE, 1);                                 /* an unknown slot does not excuse a request that is not broadcast */
+    HH_ASSERT_OK(hh_entry_cmd_encode(&c, b, sizeof b, &n));
+    p.slot_unknown = true;
+    hh_entry_on_command(&m, &p, 10, 5, b, n, &act);
+    HH_ASSERT_EQ_INT((int)m.st.bad_commands, 1);
+    HH_ASSERT_EQ_INT((int)m.st.requests_rx, 1);
+
+    /* A PDU heard in an unknown slot marks no slot busy; in a known non-entry slot it marks that slot. */
+    make(&q, 1, 1u << 0, 1);
+    p = pos_of(7u * SUPER + 4);
+    p.slot_unknown = true;
+    hh_entry_on_pdu(&q, &p, 9, 0);
+    HH_ASSERT(q.busy == 0u);
+    p.slot_unknown = false;
+    hh_entry_on_pdu(&q, &p, 9, 0);
+    HH_ASSERT(q.busy == (1ull << 4));
+}
+
 static void test_member_rejects_and_refusals(void)
 {
     hh_entry_t m;
@@ -1013,6 +1065,7 @@ HH_TEST_MAIN_BEGIN("entry")
     HH_RUN(test_member_duplicate_and_no_double_grant);
     HH_RUN(test_member_new_request_releases_old_grant);
     HH_RUN(test_member_rejects_and_refusals);
+    HH_RUN(test_member_request_with_unknown_slot);
     HH_RUN(test_member_arbitration);
     HH_RUN(test_member_grant_lapses_or_is_confirmed);
     HH_RUN(test_leave);
