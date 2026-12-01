@@ -235,6 +235,7 @@ static void air(ring_net_t *n, uint32_t superframe, uint16_t slot)
             memset(&meta, 0, sizeof meta);
             meta.superframe = superframe;
             meta.slot_in_frame = slot;
+            meta.metric_flags = HH_RING_M_SLOT_VALID;    /* the simulated air knows the sender's slot */
             fake_pl_receive(&n->nodes[r].pl, &n->nodes[r].pl_region, s->bytes, s->length, &meta);
         }
     }

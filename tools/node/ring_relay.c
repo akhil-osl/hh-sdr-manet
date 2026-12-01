@@ -25,6 +25,7 @@ uint32_t relay_move(hh_ring_region_t *from, hh_ring_region_t *to, relay_dir_t *s
             rd.length = td.length;
             rd.slot_in_frame = td.target_slot;
             rd.superframe = td.target_superframe;
+            rd.metric_flags = HH_RING_M_SLOT_VALID;   /* the relay knows the sender's slot: it says so */
             rd.rx_seq = ++st->rx_seq;
             hh_ring_rx_desc_write(out.desc, &rd);
             hh_ring_produce_commit(&to->rx, &out, HH_RING_RX_CRC_OK);
