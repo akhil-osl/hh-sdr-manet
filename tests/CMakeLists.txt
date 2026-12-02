@@ -118,6 +118,11 @@ target_link_libraries(test_entry_net PRIVATE hhslotsim)
 target_include_directories(test_entry_net PRIVATE sim)
 add_test(NAME test_entry_net COMMAND test_entry_net)
 
+# Entry and leave scenario runner (scripts/entry-scenarios.sh). Not a test.
+add_executable(entry_scenarios scenario/entry_scenarios.c)
+target_link_libraries(entry_scenarios PRIVATE hhslotsim)
+target_include_directories(entry_scenarios PRIVATE sim)
+
 # Frame conversion of hh-slot-bridge, kept apart so it is tested without root.
 add_library(hhbridgeframes STATIC ${CMAKE_SOURCE_DIR}/tools/sim/slot_bridge_frames.c)
 target_include_directories(hhbridgeframes PUBLIC ${CMAKE_SOURCE_DIR}/tools/sim)

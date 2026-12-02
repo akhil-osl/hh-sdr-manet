@@ -110,6 +110,22 @@ typedef enum {
     HH_ENTRY_FOUNDER         /* founded a net, owns no slot yet; the slot claim is not defined (U-23) */
 } hh_entry_state_t;
 
+/* How one join request ended. */
+typedef enum {
+    HH_ENTRY_ATTEMPT_NONE = 0,
+    HH_ENTRY_ATTEMPT_GRANTED,
+    HH_ENTRY_ATTEMPT_NO_GRANT,   /* collision, lost grant or no member answered: the joiner cannot tell which */
+    HH_ENTRY_ATTEMPT_GAVE_UP     /* no grant, and the last cycle is over */
+} hh_entry_outcome_t;
+
+/* The last finished join request. seq counts finished requests, so a poller sees each one once. */
+typedef struct {
+    uint32_t           seq;
+    uint8_t            attempt;   /* request number in this episode, as in the request command */
+    uint32_t           backoff;   /* back-off value drawn before this request */
+    hh_entry_outcome_t outcome;
+} hh_entry_attempt_t;
+
 typedef struct {
     /* Joining side. Slots are absolute slot numbers. */
     uint64_t t_start;
@@ -194,6 +210,9 @@ struct hh_entry {
     uint64_t          busy;         /* slots heard in use */
     uint64_t          listen_end, deadline, holdoff_end;
     uint32_t          backoff;
+    uint32_t          drawn;        /* the back-off value as drawn, before it counts down */
+    bool              attempt_open; /* a request is sent and its outcome is not yet logged */
+    hh_entry_attempt_t last_attempt;
     uint32_t          req_id;
     bool              req_out;
     uint8_t           be, tries, cycles, attempt;
@@ -218,6 +237,9 @@ hh_status_t hh_entry_init(hh_entry_t *e, const hh_entry_params_t *p, const hh_sl
                           uint32_t seed);
 
 hh_entry_state_t hh_entry_state(const hh_entry_t *e);
+
+/* Name of an attempt outcome for logs: granted, no_grant or gave_up. */
+const char *hh_entry_outcome_name(hh_entry_outcome_t o);
 
 /* Starts a new entry episode. Only from OFF or REFUSED. */
 hh_status_t hh_entry_join(hh_entry_t *e, const hh_slot_pos_t *pos);

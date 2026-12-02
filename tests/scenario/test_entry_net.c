@@ -198,6 +198,77 @@ static void test_single_joiner(void)
     HH_ASSERT(r.join_ms[0] < 8000u);
 }
 
+/* Log lines captured by the test sink. */
+static char g_lines[64][200];
+static unsigned g_nlines;
+
+/* Log sink: keeps the join_attempt lines. */
+static void capture(hh_log_level_t lvl, const char *line, void *ctx)
+{
+    (void)lvl;
+    (void)ctx;
+    if (strstr(line, "event=join_attempt") && g_nlines < 64u) {
+        strncpy(g_lines[g_nlines], line, sizeof g_lines[0] - 1u);
+        g_lines[g_nlines++][sizeof g_lines[0] - 1u] = 0;
+    }
+}
+
+/* Runs a scenario with the join_attempt lines captured. */
+static void run_logged(const scn_t *s, res_t *r)
+{
+    track_t trk;
+    slot_net_t *n;
+
+    memset(&trk, 0, sizeof trk);
+    g_nlines = 0;
+    n = build(s, &trk);
+    HH_ASSERT(n != NULL);
+    if (!n) return;
+    hh_log_set_sink(capture, NULL);
+    hh_log_set_level(HH_LOG_INFO);
+    run(n, s, &trk, MAX_RUN_MS, r);
+    hh_log_reset();
+    hh_log_set_level(HH_LOG_ERROR);
+    sn_destroy(n);
+}
+
+/* A join that succeeds logs one attempt line: number, back-off drawn, outcome granted. */
+static void test_attempt_log_granted(void)
+{
+    scn_t s = { "log_single", 2, 1, 20, 1, 0, NULL };
+    res_t r;
+
+    run_logged(&s, &r);
+    HH_ASSERT_EQ_INT(r.joined, 1);
+    HH_ASSERT_EQ_INT(g_nlines, 1);
+    HH_ASSERT(strstr(g_lines[0], "node=2 attempt=1 backoff="));
+    HH_ASSERT(strstr(g_lines[0], "outcome=granted"));
+}
+
+/* With no back-off window every request collides: lines show no_grant, the last one gave_up. */
+static void test_attempt_log_no_grant_and_gave_up(void)
+{
+    hh_entry_params_t p;
+    scn_t s = { "log_collide", 4, 3, 20, 1, 0, NULL };
+    res_t r;
+    unsigned no_grant = 0, gave_up = 0;
+
+    hh_entry_params_default(&p);
+    p.be_min = 0;
+    p.be_max = 0;
+    s.params = &p;
+    run_logged(&s, &r);
+    HH_ASSERT(g_nlines >= 6u);
+    for (unsigned i = 0; i < g_nlines; i++) {
+        HH_ASSERT(strstr(g_lines[i], " backoff=0 "));
+        if (strstr(g_lines[i], "outcome=no_grant")) no_grant++;
+        if (strstr(g_lines[i], "outcome=gave_up")) gave_up++;
+    }
+    HH_ASSERT(no_grant > 0);
+    HH_ASSERT(gave_up >= 3u);   /* each of the three joiners gives up at least once */
+    HH_ASSERT_EQ_INT(no_grant + gave_up, g_nlines);
+}
+
 /* Three nodes join one member at the same time. */
 static void test_three_join_at_once(void)
 {
@@ -478,6 +549,8 @@ static void test_long_isolation(void)
 HH_TEST_MAIN_BEGIN("entry_net")
     hh_log_set_level(HH_LOG_ERROR);
     HH_RUN(test_single_joiner);
+    HH_RUN(test_attempt_log_granted);
+    HH_RUN(test_attempt_log_no_grant_and_gave_up);
     HH_RUN(test_three_join_at_once);
     HH_RUN(test_six_join_two_members);
     HH_RUN(test_thirty_two_nodes);

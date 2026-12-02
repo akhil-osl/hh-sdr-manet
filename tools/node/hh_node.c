@@ -208,12 +208,23 @@ static const char *entry_state_name(hh_entry_state_t s)
     }
 }
 
-/* Logs each change of the entry state with the time since start, and keeps the time of joining. */
+/* Logs each change of the entry state, each finished join request and each aged-out slot owner with
+ * the time since start, and keeps the time of joining. */
 static void report_entry(const hh_entry_t *e, hh_entry_state_t *last, uint64_t start_ns)
 {
+    static uint32_t attempt_seq, aged_seen;
     hh_entry_state_t st = hh_entry_state(e);
     int64_t ms = (int64_t)((now_ns() - start_ns) / 1000000ull);
 
+    if (e->last_attempt.seq != attempt_seq) {
+        attempt_seq = e->last_attempt.seq;
+        fprintf(stderr, "hh-node: entry attempt=%u backoff=%u outcome=%s t_ms=%lld\n", e->last_attempt.attempt,
+                e->last_attempt.backoff, hh_entry_outcome_name(e->last_attempt.outcome), (long long)ms);
+    }
+    if (e->st.aged_out != aged_seen) {
+        aged_seen = e->st.aged_out;
+        fprintf(stderr, "hh-node: entry aged_out=%u t_ms=%lld\n", (unsigned)aged_seen, (long long)ms);
+    }
     if (st == *last) return;
     fprintf(stderr, "hh-node: entry state=%s t_ms=%lld\n", entry_state_name(st), (long long)ms);
     if (st == HH_ENTRY_MEMBER && g_join_ms < 0) g_join_ms = ms;

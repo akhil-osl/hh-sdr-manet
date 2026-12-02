@@ -236,11 +236,40 @@ static void start_listen(hh_entry_t *e, const hh_slot_pos_t *pos)
     e->listen_end = pos->abs_slot + (uint64_t)e->p.n_listen * e->sp_super;
 }
 
+/* Returns the log name of an attempt outcome. */
+const char *hh_entry_outcome_name(hh_entry_outcome_t o)
+{
+    switch (o) {
+    case HH_ENTRY_ATTEMPT_GRANTED: return "granted";
+    case HH_ENTRY_ATTEMPT_NO_GRANT: return "no_grant";
+    case HH_ENTRY_ATTEMPT_GAVE_UP: return "gave_up";
+    default: return "none";
+    }
+}
+
+/* Ends the open join request with its outcome: records it and logs one line. */
+static void end_attempt(hh_entry_t *e, hh_entry_outcome_t o)
+{
+    if (!e->attempt_open) return;
+    e->attempt_open = false;
+    e->last_attempt.seq++;
+    e->last_attempt.outcome = o;
+    HH_LOGI(COMP, "join_attempt", "node=%u attempt=%u backoff=%u outcome=%s", e->node_id,
+            e->last_attempt.attempt, e->last_attempt.backoff, hh_entry_outcome_name(o));
+}
+
+/* Ends the open request after a failure: gave_up if that was the last try, otherwise no_grant. */
+static void end_attempt_failed(hh_entry_t *e)
+{
+    end_attempt(e, e->state == HH_ENTRY_HOLDOFF ? HH_ENTRY_ATTEMPT_GAVE_UP : HH_ENTRY_ATTEMPT_NO_GRANT);
+}
+
 /* Draws the number of entry opportunities to skip from the current window. */
 static void start_backoff(hh_entry_t *e)
 {
     e->state = HH_ENTRY_BACKOFF;
     e->backoff = (rng_next(&e->rng) >> 8) % (1u << e->be);
+    e->drawn = e->backoff;
     HH_LOGD(COMP, "backoff", "node=%u be=%u skip=%u", e->node_id, e->be, e->backoff);
 }
 
@@ -251,6 +280,7 @@ static void new_episode(hh_entry_t *e, const hh_slot_pos_t *pos)
     e->tries = 0;
     e->cycles = 0;
     e->attempt = 0;
+    e->attempt_open = false;
     start_listen(e, pos);
 }
 
@@ -282,6 +312,7 @@ static void fail_attempt(hh_entry_t *e, const hh_slot_pos_t *pos, hh_entry_act_t
     e->tries++;
     if (e->tries >= e->p.r_max) end_cycle(e, pos, act);
     else start_backoff(e);
+    end_attempt_failed(e);
 }
 
 /* Restarts the founding wait from this slot. Hearing a net pushes the founding time away. */
@@ -339,6 +370,9 @@ bool hh_entry_on_opportunity(hh_entry_t *e, const hh_slot_pos_t *pos, hh_entry_c
     r->free_slots = e->valid & ~e->busy & ~e->entry_slots;
 
     e->req_out = true;
+    e->attempt_open = true;
+    e->last_attempt.attempt = e->attempt;
+    e->last_attempt.backoff = e->drawn;
     e->state = HH_ENTRY_WAIT_GRANT;
     e->deadline = pos->abs_slot + (uint64_t)e->p.t_grant * e->sp_frame;
     e->st.requests_tx++;
@@ -358,6 +392,7 @@ static void joiner_accept_grant(hh_entry_t *e, const hh_slot_pos_t *pos, const h
     e->req_out = false;
     e->state = HH_ENTRY_GRANTED;
     e->st.t_granted = pos->abs_slot;
+    end_attempt(e, HH_ENTRY_ATTEMPT_GRANTED);
     HH_LOGD(COMP, "grant_rx", "node=%u slots=%llx apply_at=%u", e->node_id, (unsigned long long)g->slots,
             g->apply_at);
 }
@@ -381,6 +416,7 @@ static void joiner_accept_reject(hh_entry_t *e, const hh_slot_pos_t *pos, const 
         e->state = HH_ENTRY_REFUSED;   /* TODO: report the fault; the MAC has no reason code for it */
         break;
     }
+    end_attempt_failed(e);
 }
 
 /* ---- member side ---- */
