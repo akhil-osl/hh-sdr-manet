@@ -430,8 +430,13 @@ static void member_on_request(hh_entry_t *e, const hh_slot_pos_t *pos, uint16_t 
     uint64_t cand;
 
     if (e->state != HH_ENTRY_MEMBER || e->leaving) return;
-    if (dst != HH_PDU_ADDR_BROADCAST || !((e->entry_slots >> pos->slot) & 1u)) {
+    if (dst != HH_PDU_ADDR_BROADCAST) {
         e->st.bad_commands++;
+        return;
+    }
+    /* An unknown receive slot cannot be checked, so the request is taken. */
+    if (!pos->slot_unknown && !((e->entry_slots >> pos->slot) & 1u)) {
+        e->st.wrong_slot++;
         return;
     }
     e->st.requests_rx++;
@@ -568,7 +573,7 @@ void hh_entry_on_pdu(hh_entry_t *e, const hh_slot_pos_t *pos, uint16_t src, uint
 
     if (!e || !pos) return;
     if (e->found_at && claims) arm_founding(e, pos);   /* a PDU with claims is a member's: a net exists */
-    if (!((e->entry_slots >> pos->slot) & 1u)) e->busy |= 1ull << pos->slot;
+    if (!pos->slot_unknown && !((e->entry_slots >> pos->slot) & 1u)) e->busy |= 1ull << pos->slot;
     e->busy |= claims;
     if (!claims) return;
     /* Two radios claim a slot: the lower node id keeps it. */

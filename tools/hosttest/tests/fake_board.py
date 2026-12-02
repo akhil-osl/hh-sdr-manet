@@ -117,6 +117,7 @@ class FakeSsh:
         self.frames_flow = True
         self.fail = ""
         self.hang = False
+        self.snapshot: str | None = None   # text after the marker; None means the board sends no marker
         self.calls: list[list] = []
 
     def __call__(self, argv, **kwargs):
@@ -129,6 +130,8 @@ class FakeSsh:
         if self.frames_flow:
             self.crc_ok += self.step
         text = radioctl_text(self.crc_ok, self.crc_bad, self.link_status)
+        if self.snapshot is not None:
+            text += "hh-snapshot\n" + self.snapshot
         return subprocess.CompletedProcess(argv, 0, text, "")
 
 

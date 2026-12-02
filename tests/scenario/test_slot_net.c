@@ -616,8 +616,10 @@ static void test_entry_leave_and_rejoin_with_allocation(void)
     HH_ASSERT(sn_entry(n, 5)->st.joined);
     HH_ASSERT(sn_own_slots(n, 5) != 0);
 
+    HH_ASSERT(hh_alloc_find(sn_demand(n, 1), 5) != NULL);   /* node 1 has a demand row for node 5 */
     HH_ASSERT_OK(sn_leave(n, 5));
     sn_advance(n, 15000);
+    HH_ASSERT(hh_alloc_find(sn_demand(n, 1), 5) == NULL);   /* the leave took the row out */
     entry_read(n, 5, &r);
     HH_ASSERT_EQ_INT(hh_entry_state(sn_entry(n, 5)), HH_ENTRY_OFF);
     HH_ASSERT_EQ_INT((int)sn_own_slots(n, 5), 0);

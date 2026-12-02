@@ -4,8 +4,8 @@ import unittest
 
 from hosttest.controller import Controller
 from hosttest.gui import App
-from hosttest.status import HeadRow
-from hosttest.status_gui import StatusWindow, head_values
+from hosttest.status import HeadRow, NeighbourRow, parse_snapshot
+from hosttest.status_gui import StatusWindow, head_values, neighbour_values
 
 
 def display_available() -> bool:
@@ -22,6 +22,12 @@ class ValuesTest(unittest.TestCase):
         self.assertEqual(head_values(HeadRow(0, "down", 130, 40, 7, 2.04, False)),
                          ("head 0", "down", "130", "40", "7", "2.0 s", "live"))
         self.assertEqual(head_values(HeadRow(0, "up", 1, 0, 7, 9.0, True))[6], "STALE")
+
+    def test_neighbour_cells(self):
+        row = NeighbourRow(2, 2, "48 qdB", "--", "--", 9, 4, 2, 1.04, False)
+        self.assertEqual(neighbour_values(row),
+                         ("0x0002", "2 (0x00000002)", "48 qdB", "--", "--", "9", "4", "0x0002", "1.0 s", "live"))
+        self.assertEqual(neighbour_values(NeighbourRow(2, 2, "--", "--", "--", 9, 4, 0, 9.0, True))[9], "STALE")
 
 
 @unittest.skipUnless(display_available(), "no display for Tk")
@@ -76,3 +82,13 @@ class StatusWindowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_neighbours_are_listed_with_the_node_line(self):
+        snap = parse_snapshot("seq=1 superframe=9 node=7 air=7 net=1\n"
+                              "neighbour air=2 node=2 heard_sf=9 rx=4 flags=0x0002 rssi_qdb=0 snr_qdb=48 "
+                              "per_from=0 per_to=0 crc_fail=0\n")
+        self.ctl.status.set_reading(time.monotonic(), self.counters(5), snapshot=snap)
+        self.win.refresh()
+        rows = self.rows(self.win.neighbours)
+        self.assertEqual([(v[0], v[2], v[3], t) for v, t in rows], [("0x0002", "48 qdB", "--", "live")])
+        self.assertEqual(self.win.node_text.get(), "node 7 (air 0x0007), net 1")

@@ -58,6 +58,7 @@ static void test_frame_arrives(void)
     hh_ring_rx_desc_read(s.desc, &rd);
     HH_ASSERT_EQ_INT(rd.length, 40);
     HH_ASSERT_EQ_INT(rd.slot_in_frame, 7);
+    HH_ASSERT((rd.metric_flags & HH_RING_M_SLOT_VALID) != 0);     /* the relay reports the slot as valid */
     HH_ASSERT_EQ_INT((int)rd.superframe, 3);
     HH_ASSERT_EQ_INT((int)rd.rx_seq, 1);
     HH_ASSERT((rd.flags & HH_RING_RX_CRC_OK) != 0);

@@ -28,6 +28,7 @@ static void usage(void)
     fputs("usage: hh-ring-relay --a FILE --b FILE [--create] [--slots N] [--slot-size N] [--duration S]\n"
           "  --a, --b       the two ring files\n"
           "  --create       create the files here (default: they exist)\n"
+          "  --no-slot      report no receive slot (0, valid bit clear), like the board build\n"
           "  --slots N      places in each ring, a power of two (default 64)\n"
           "  --slot-size N  bytes per place, a multiple of 32 (default 288)\n"
           "  --duration S   stop after S seconds (default 0 = until SIGINT or SIGTERM)\n", stderr);
@@ -59,6 +60,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         const char *k = argv[i];
         if (!strcmp(k, "--create")) { create = 1; continue; }
+        if (!strcmp(k, "--no-slot")) { ab.no_slot = ba.no_slot = 1; continue; }
         if (!strcmp(k, "-h") || !strcmp(k, "--help") || i + 1 >= argc) { usage(); return 2; }
         if (!strcmp(k, "--a")) pa = argv[++i];
         else if (!strcmp(k, "--b")) pb = argv[++i];

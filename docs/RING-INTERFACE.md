@@ -136,13 +136,13 @@ PROPOSED layout. One frame is one descriptor and one slot. A frame never spans t
 |---|---|---|---|
 | 0 | 4 | flags | Bit 0 FILLED: set by the PL after the frame and the rest of the descriptor are written. Bit 1 CRC_OK: the PL checked the CRC-32 of the burst and it was good. Bit 2 AUTH_OK (demonstration crypto only, otherwise 0). Others 0. |
 | 4 | 2 | length | Bytes of PDU in the slot. The CRC-32 is not in the slot and is not counted. |
-| 6 | 2 | slot_in_frame | Receive slot number inside the TDMA frame. |
-| 8 | 4 | superframe | Receive time as the superframe number in net time. |
+| 6 | 2 | slot_in_frame | Receive slot number inside the TDMA frame. Valid only when `metric_flags` bit 5 is set, otherwise 0 and no information (PROPOSED). |
+| 8 | 4 | superframe | Receive time as the superframe number in net time. Valid only when `metric_flags` bit 5 is set, otherwise 0 and no information (PROPOSED). |
 | 12 | 4 | arrival_offset_ns | Signed. Burst arrival against the slot edge. |
 | 16 | 2 | rssi | Signed, 0.25 dB steps. |
 | 18 | 2 | snr | Signed, 0.25 dB steps. |
 | 20 | 2 | rx_gain | Signed, 0.25 dB steps. |
-| 22 | 2 | metric_flags | Bit 0 RSSI valid. Bit 1 SNR valid. Bit 2 gain valid. Bit 3 arrival offset valid. Bit 4 RSSI calibrated. Others 0. |
+| 22 | 2 | metric_flags | Bit 0 RSSI valid. Bit 1 SNR valid. Bit 2 gain valid. Bit 3 arrival offset valid. Bit 4 RSSI calibrated. Bit 5 slot and superframe valid (PROPOSED). Others 0. |
 | 24 | 4 | rx_seq | Free-running count of frames the PL has delivered, to detect loss. |
 | 28 | 4 | reserved | Zero. |
 
@@ -238,6 +238,7 @@ The PL does not read the TX ring by DMA in this design. Only processors on the P
 * Per-frame values (RSSI, SNR, gain, arrival offset) come in the RX descriptor with the valid flags of section 6.1. They are for diagnostics.
 * The routing input is the averaged per-neighbour record that the MAC process builds, as defined in the MAC to network interface.
 * A metric that the PL cannot measure has its valid flag clear and its value zero. No value is ever made up.
+* Until the PL has a slot counter and a receive timestamp, it leaves bit 5 clear and writes 0 in `slot_in_frame` and `superframe`. The MAC process then takes the receive position from its own clock, does not check the entry slot of a join request, and does not mark the slot as in use. A PL that reports the real slot sets bit 5 (PROPOSED).
 * PER, last heard, receive count and CRC failure count do not need the PL to measure RSSI. The MAC process derives them from slot ownership and the CRC_OK flag, so they can be valid before the RSSI question is closed.
 
 ## 10. Start-up, attach and shutdown
