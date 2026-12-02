@@ -39,7 +39,8 @@ static void usage(FILE *f)
         "       dataterm -n ID [options] send DEST --count N [--interval MS] [--size B]\n"
         "\n"
         "chat commands: /call, /accept, /reject, /hangup (voice call setup with DEST),\n"
-        "               /voice TEXT, /video TEXT (priority classes; plain text is data)\n"
+        "               /voice TEXT, /video TEXT (priority classes; plain text is data),\n"
+        "               /group TEXT (group send: one unicast copy to every other node in --peer)\n"
         "\n"
         "  -n, --node ID         this node's id (required)\n"
         "  -p, --port PORT       CoAP UDP port to bind and default peer port (5683)\n"
@@ -105,8 +106,21 @@ static void on_call_event(const hh_call_event_t *ev, void *ctx)
     fflush(stdout);
 }
 
+/* "/group TEXT": group send (unicast copy per node) to every other node in the
+ * peer table, and say how many copies were queued and how many failed. */
+static void group_command(hh_dt_t *dt, hh_node_id_t self, const char *text, size_t len)
+{
+    hh_dt_group_result_t r;
+    if (len == 0) { fprintf(stderr, "group: no text\n"); return; }
+    hh_status_t s = hh_dt_group_send(dt, self, HH_DT_CLASS_DATA, (const uint8_t *)text, len, &r);
+    if (s == HH_ERR_NOTFOUND) fprintf(stderr, "group: no other node in the peer table\n");
+    else if (s == HH_ERR_INVAL) fprintf(stderr, "group: too long, limit %u bytes\n", dt->cfg.max_payload);
+    else fprintf(stderr, "group %u: %u copies queued, %u failed%s%s\n", r.group_id, r.queued,
+                 r.failed, s == HH_OK ? "" : ", first error ", s == HH_OK ? "" : hh_status_str(s));
+}
+
 /* A line starting with / is a command. Returns true if it was one. */
-static bool chat_command(hh_dt_t *dt, hh_node_id_t dest, const char **line, size_t *len,
+static bool chat_command(hh_dt_t *dt, hh_node_id_t self, hh_node_id_t dest, const char **line, size_t *len,
                          hh_dt_class_t *cls)
 {
     const char *l = *line;
@@ -121,11 +135,17 @@ static bool chat_command(hh_dt_t *dt, hh_node_id_t dest, const char **line, size
         *len = (size_t)(l + *len - *line);
         return false;  /* the rest is sent as a message of that class */
     }
+    if (IS("group")) {
+        const char *t = w < *len ? l + w + 1 : l + *len;
+        group_command(dt, self, t, (size_t)(l + *len - t));
+        *len = 0;
+        return true;
+    }
     if (IS("call")) s = hh_dt_call_request(dt, dest);
     else if (IS("accept")) s = hh_dt_call_accept(dt);
     else if (IS("reject")) s = hh_dt_call_reject(dt);
     else if (IS("hangup")) s = hh_dt_call_release(dt);
-    else { fprintf(stderr, "unknown command: /call /accept /reject /hangup /voice /video\n");
+    else { fprintf(stderr, "unknown command: /call /accept /reject /hangup /voice /video /group\n");
            *len = 0; return true; }
     #undef IS
     if (s != HH_OK) fprintf(stderr, "not possible now: %s\n", hh_status_str(s));
@@ -133,11 +153,12 @@ static bool chat_command(hh_dt_t *dt, hh_node_id_t dest, const char **line, size
     return true;
 }
 
-static void chat_line(hh_dt_t *dt, hh_node_id_t dest, const char *line, size_t len)
+static void chat_line(hh_dt_t *dt, hh_node_id_t self, hh_node_id_t dest, const char *line,
+                      size_t len)
 {
     if (len == 0) return;
     hh_dt_class_t cls = HH_DT_CLASS_DATA;
-    if (chat_command(dt, dest, &line, &len, &cls) || len == 0) return;
+    if (chat_command(dt, self, dest, &line, &len, &cls) || len == 0) return;
     hh_status_t s = hh_dt_send_class(dt, dest, cls, (const uint8_t *)line, len);
     if (s == HH_ERR_AGAIN) fprintf(stderr, "busy: line not sent, try again\n");
     else if (s == HH_ERR_INVAL) fprintf(stderr, "too long: %zu bytes, limit %u\n", len,
@@ -322,14 +343,14 @@ int main(int argc, char **argv)
         if (r > 0 && nfds == 2 && (pfd[1].revents & (POLLIN | POLLHUP))) {
             ssize_t n = read(STDIN_FILENO, line + line_len, sizeof line - line_len);
             if (n <= 0) {
-                if (line_len && !line_skip) chat_line(&dt, (hh_node_id_t)dest, line, line_len);
+                if (line_len && !line_skip) chat_line(&dt, (hh_node_id_t)node, (hh_node_id_t)dest, line, line_len);
                 input_done = true;
             } else {
                 line_len += (size_t)n;
                 char *nl;
                 while ((nl = memchr(line, '\n', line_len)) != NULL) {
                     size_t l = (size_t)(nl - line);
-                    if (!line_skip) chat_line(&dt, (hh_node_id_t)dest, line, l);
+                    if (!line_skip) chat_line(&dt, (hh_node_id_t)node, (hh_node_id_t)dest, line, l);
                     line_skip = false;
                     memmove(line, nl + 1, line_len - l - 1);
                     line_len -= l + 1;

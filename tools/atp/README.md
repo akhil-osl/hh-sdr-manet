@@ -254,6 +254,44 @@ a fake `/sys` and `/proc`, and shims for `ps`, `dmesg`, `ocpidriver` and
 
 ---
 
+## Data terminal across the Docker mesh
+
+`atp-dataterm-run.py` runs `apps/dataterm` on mesh nodes A, B and C
+(`tools/olsrd2-mesh-emulation`, topology `chain`, so A and C reach each other only
+through B). `atp-dataterm-table.py` turns its log into tables. Python standard
+library only.
+
+| Mode | What it runs |
+|---|---|
+| `messages` | Every ordered pair (6), CON and NON, `-c` messages each (default 50, `-i` 100 ms, `-s` 64 bytes) |
+| `calls` | Call setup A to C: accepted and hung up, rejected, no answer |
+| `groups` | `/group` typed on each of A, B and C (CON and NON), `-c` group messages each. Group send (unicast copy per node), one unicast copy to each of the two other nodes. Table per sender, type and recipient |
+
+The runner stamps each output line of each dataterm process with the Docker host
+clock when it reads the line. dataterm logs no time. The stamps are not board
+clocks and include the `docker exec` pipe delay. The run directory holds `run.log`,
+`routes.txt`, `results.md` (one row per pair and type: count, delivered, loss,
+min/mean/max delivery time; call transitions with their times) and `messages.csv`
+(one line per message: source, destination, class, DSCP, submit time, delivery
+time, delivered or lost). `groups` adds `group-messages.csv`, one line per copy with its group id. Class and DSCP are the values dataterm logged, not read
+from the wire. Only data class messages are sent (`send` mode).
+
+Setup, from the repo root, after `mesh.sh up 3 chain default` and about 30 s for routes:
+
+```bash
+for n in A B C; do
+  docker exec f01-$n mkdir -p /opt/dt
+  docker cp build/apps/dataterm/dataterm f01-$n:/opt/dt/dataterm
+done
+docker exec f01-A ldd /opt/dt/dataterm | grep 'not found'     # prints nothing when complete
+tools/atp/atp-dataterm-run.py messages -o evidence/t2507/<date>
+tools/atp/atp-dataterm-run.py calls -o evidence/t2507/<date>
+tools/atp/atp-dataterm-run.py groups -o evidence/t2507/<date>
+```
+
+The runner refuses to start unless A reaches C and C reaches A via B. Re-run the
+table from a log with `atp-dataterm-table.py RUN_DIR`.
+
 ## The Wireshark dissector
 
 [`wireshark/hh_manet.lua`](wireshark/hh_manet.lua) decodes the two payload

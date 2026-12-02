@@ -48,7 +48,7 @@ target_link_libraries(dataterm PRIVATE hhsdr_dataterm)
 
 if(HH_BUILD_TESTS)
   foreach(t test_dataterm_peers test_dataterm_coap test_dataterm_wire test_dataterm_call test_dataterm_sched
-           test_dataterm_priority)
+           test_dataterm_priority test_dataterm_group)
     add_executable(${t} tests/${t}.c)
     target_include_directories(${t} PRIVATE ${CMAKE_SOURCE_DIR}/tests)
     target_include_directories(${t} SYSTEM PRIVATE ${COAP_STATIC_INCLUDE_DIRS})
