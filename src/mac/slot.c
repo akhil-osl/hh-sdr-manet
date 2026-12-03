@@ -277,6 +277,7 @@ static void send_own(hh_slot_t *s, const hh_slot_pos_t *pos)
 {
     hh_pdu_t *p = &s->pdu;
     size_t base, used = 0, len = 0, ctl = 0, user = 0, routing = 0;
+    size_t cls_bytes[HH_MAC_CLASS_COUNT] = {0};
     unsigned n_cmd = 0;
     uint8_t left[HH_ALLOC_CLASSES];
 
@@ -327,7 +328,10 @@ static void send_own(hh_slot_t *s, const hh_slot_pos_t *pos)
         m->len = f->len;
         used += hh_pdu_msg_size(m);
         if (f->cls == HH_MAC_CLASS_CONTROL) ctl += hh_pdu_msg_size(m);
-        else user += hh_pdu_msg_size(m);
+        else {
+            user += hh_pdu_msg_size(m);
+            cls_bytes[f->cls] += hh_pdu_msg_size(m);
+        }
         if (f->kind == HH_FRAME_ROUTING) routing += hh_pdu_msg_size(m);
         if (s->sent_cur[f->cls] < UINT16_MAX) s->sent_cur[f->cls]++;
         p->n_msg++;
@@ -361,6 +365,10 @@ static void send_own(hh_slot_t *s, const hh_slot_pos_t *pos)
     if (ctl) s->st.slots_with_control++;
     if (routing) s->st.slots_with_routing++;
     s->st.user_bytes += user;
+    for (unsigned c = HH_MAC_CLASS_EMERGENCY; c < HH_MAC_CLASS_COUNT; c++) {
+        s->st.class_bytes[c] += cls_bytes[c];
+        if (cls_bytes[c]) s->st.class_slots[c]++;
+    }
     HH_LOGT(COMP, "own_slot", "node=%u sf=%u frame=%u slot=%u msgs=%u bytes=%zu ctl=%zu user=%zu cap=%u "
             "queued=%u/%u/%u/%u/%u", (unsigned)s->cfg.node_id, pos->superframe, pos->frame, pos->slot, p->n_msg,
             len, ctl, user, s->cfg.capacity, p->qreport[0], p->qreport[1], p->qreport[2], p->qreport[3],
