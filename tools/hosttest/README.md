@@ -79,9 +79,21 @@ frame count rose since the previous good read, `down` when it did not, and
 off. `down` also appears when the link is fine but nobody is sending, because the
 count only rises while frames flow. A value is live only if the last read succeeded
 and is less than 5 s old. After a failed or old read the row stays but turns grey
-and says STALE, and the reason is shown. One RF head is shown and neighbours say
-"not available": the number of heads and a neighbour source are not defined (U-03
-in `unknown.md`). The model and the parsing run without a display.
+and says STALE, and the reason is shown. One RF head is shown: the number of heads
+is not defined.
+
+Neighbours come from a snapshot file that `hh-node --status FILE` rewrites once per
+superframe (layout in `tools/node/node_status.h`). Set `status.snapshot_file` to
+that path and the same ssh call also prints the file. The table shows the 16-bit
+address and the 32-bit node id, SNR, RSSI and PER with their valid bits, the last
+heard superframe and the frames received. A value whose valid bit is clear shows
+`--`. On the current MAC only the last-heard superframe and the receive count are
+measured, so every quality value shows `--` until the MAC fills them. Units are the
+MAC's own (`qdB`). The neighbour rows are STALE when the read failed or is old, and
+also when the snapshot sequence stops rising, which means `hh-node` stopped writing.
+Without `snapshot_file` the table says it is not configured; with it but no file on
+the board it says to start `hh-node` with `--status`. The model and the parsing run
+without a display.
 
 To try the CLI or GUI without a board, run the fake board and point the config
 at `127.0.0.1` and the same port:

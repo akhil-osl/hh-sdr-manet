@@ -1,4 +1,4 @@
-"""Link status window: the RF head link and its frame counters, with the age of each value.
+"""Link status window: the RF head link, its frame counters and the neighbours, with the age of each value.
 
 A thin view over Controller.status. It never touches the board. Values that
 were not just read are shown as STALE, in grey, never as live.
@@ -10,7 +10,6 @@ import tkinter as tk
 from tkinter import ttk
 
 from .controller import Busy, Controller, StatusNotConfigured
-from .status import NEIGHBOURS_NOTE
 
 PAD = 8
 REFRESH_MS = 500
@@ -22,6 +21,11 @@ HEAD_COLUMNS = (("head", "RF head", 80), ("link", "Link", 80),
                 ("good", "Good frames", 110), ("bad", "Bad frames", 110),
                 ("lock", "Lock (link_status)", 130), ("age", "Age", 80),
                 ("state", "State", 80))
+
+NEIGHBOUR_COLUMNS = (("air", "Address (16-bit)", 110), ("node", "Node id (32-bit)", 110),
+                     ("snr", "SNR", 80), ("rssi", "RSSI", 80), ("per", "PER from", 80),
+                     ("heard", "Last heard (sf)", 110), ("rx", "Frames rx", 80),
+                     ("flags", "Valid bits", 80), ("age", "Age", 70), ("state", "State", 70))
 
 
 def age_text(age_s: float) -> str:
@@ -35,6 +39,13 @@ def head_values(row) -> tuple:
             str(row.lock), age_text(row.age_s), "STALE" if row.stale else "live")
 
 
+def neighbour_values(row) -> tuple:
+    """Table cells for one neighbour row. The node id is shown as hex as well as decimal."""
+    return (f"0x{row.air:04X}", f"{row.node} (0x{row.node:08X})", row.snr, row.rssi, row.per_from,
+            str(row.heard_sf), str(row.rx), f"0x{row.flags:04X}", age_text(row.age_s),
+            "STALE" if row.stale else "live")
+
+
 class StatusWindow(tk.Toplevel):
     """Start or stop reading the board and show what it said."""
 
@@ -43,6 +54,8 @@ class StatusWindow(tk.Toplevel):
         self.title("Link status")
         self.ctl = controller
         self.note = tk.StringVar()
+        self.node_text = tk.StringVar()
+        self.neighbour_note = tk.StringVar()
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
@@ -60,11 +73,17 @@ class StatusWindow(tk.Toplevel):
         self.heads = self._table("RF heads", 1, HEAD_COLUMNS, 2)
         box = ttk.LabelFrame(self, text="Neighbours", padding=PAD)
         box.grid(row=2, column=0, sticky="ew", padx=PAD, pady=(0, PAD))
-        ttk.Label(box, text=NEIGHBOURS_NOTE).grid(row=0, column=0, sticky="w")
+        ttk.Label(box, textvariable=self.node_text).grid(row=0, column=0, sticky="w")
+        self.neighbours = self._table_in(box, 1, NEIGHBOUR_COLUMNS, 4)
+        ttk.Label(box, textvariable=self.neighbour_note).grid(row=2, column=0, sticky="w")
 
     def _table(self, title: str, row: int, columns, height: int) -> ttk.Treeview:
         box = ttk.LabelFrame(self, text=title, padding=PAD)
         box.grid(row=row, column=0, sticky="nsew", padx=PAD, pady=(0, PAD))
+        return self._table_in(box, 0, columns, height)
+
+    def _table_in(self, box, row: int, columns, height: int) -> ttk.Treeview:
+        """A table inside a frame, at a grid row."""
         tree = ttk.Treeview(box, columns=[c[0] for c in columns], show="headings",
                             height=height, selectmode="none")
         for key, heading, width in columns:
@@ -73,7 +92,7 @@ class StatusWindow(tk.Toplevel):
         tree.tag_configure("live", foreground=LIVE_COLOUR)
         tree.tag_configure("down", foreground=DOWN_COLOUR)
         tree.tag_configure("stale", foreground=STALE_COLOUR)
-        tree.grid(row=0, column=0, sticky="nsew")
+        tree.grid(row=row, column=0, sticky="nsew")
         return tree
 
     def start(self) -> None:
@@ -98,6 +117,9 @@ class StatusWindow(tk.Toplevel):
         view = ctl.status.view(time.monotonic())
         self._fill(self.heads, [(head_values(r), r.stale, r.link == "down")
                                 for r in view.heads])
+        self._fill(self.neighbours, [(neighbour_values(r), r.stale, False) for r in view.neighbours])
+        self.node_text.set(view.node_text)
+        self.neighbour_note.set(view.neighbour_note)
         if view.error:
             self.note.set(view.error)
         elif ctl.loaded and not ctl.status_configured:

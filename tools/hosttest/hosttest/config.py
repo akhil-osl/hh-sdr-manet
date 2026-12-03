@@ -48,6 +48,7 @@ class StatusConfig:
     radioctl_dir: str
     radiod_socket: str
     timeout_s: float
+    snapshot_file: str = ""   # the hh-node --status file; empty means no neighbours are read
 
 
 @dataclass(frozen=True)
@@ -146,7 +147,10 @@ def _status(doc: dict, path: str) -> StatusConfig | None:
         raw = {**raw, "timeout_s": 4.0}
     timeout_s = _positive(_require(raw, "timeout_s", (int, float), where),
                           "timeout_s", where)
-    return StatusConfig(target, directory, sock, timeout_s)
+    snapshot = raw.get("snapshot_file", "")
+    if not isinstance(snapshot, str) or snapshot != snapshot.strip():
+        raise ConfigError(f"{where}: 'snapshot_file' must be a path string")
+    return StatusConfig(target, directory, sock, timeout_s, snapshot)
 
 
 def load_board(path: str) -> BoardConfig:

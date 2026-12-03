@@ -553,7 +553,7 @@ static void test_alloc_positions_stay_put(void)
 static void test_alloc_clash_lower_id_keeps_slot(void)
 {
     hh_alloc_params_t ap;
-    hh_slot_pos_t pos = { 50, 0, 2, 10 };
+    hh_slot_pos_t pos = { 50, 0, 2, 10, false };
     uint8_t buf[64];
     size_t len;
 
@@ -612,7 +612,7 @@ static void test_logic_adds_crc(void)
 /* Wrong net and corrupted PDUs are dropped and counted. */
 static void test_receive_drops(void)
 {
-    hh_slot_pos_t pos = { 0, 0, 0, 0 };
+    hh_slot_pos_t pos = { 0, 0, 0, 0, false };
     uint8_t copy[256];
     reset();
     HH_ASSERT_OK(setup_node(&slot_a, &mac_a, A, NET, 1, 128, a_tx, NULL));

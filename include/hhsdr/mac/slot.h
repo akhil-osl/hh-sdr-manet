@@ -48,6 +48,7 @@ typedef struct {
     uint32_t superframe;
     uint16_t frame;      /* within the superframe */
     uint16_t slot;       /* within the frame */
+    bool     slot_unknown; /* a received frame whose slot the PL did not report: taken from this radio's clock */
 } hh_slot_pos_t;
 
 /* Sends one PDU in the slot named by pos. Returns false if it could not. */
