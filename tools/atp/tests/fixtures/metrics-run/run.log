@@ -1,0 +1,5 @@
+ts=1000.100 case=c host=A stream=err lvl=debug comp=dataterm event=tx to=2 mid=1 len=64 type=non class=data
+ts=1000.105 case=c host=B stream=err lvl=debug comp=dataterm event=rx node=1 mid=1 len=64
+ts=1001.100 case=c host=A stream=err lvl=debug comp=dataterm event=tx to=2 mid=2 len=64 type=non class=data
+ts=1001.200 case=c host=A stream=err lvl=debug comp=dataterm event=tx to=2 mid=3 len=64 type=non class=data
+ts=1001.210 case=c host=B stream=err lvl=debug comp=dataterm event=rx node=1 mid=3 len=64

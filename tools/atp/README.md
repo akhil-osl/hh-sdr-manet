@@ -254,6 +254,33 @@ a fake `/sys` and `/proc`, and shims for `ps`, `dmesg`, `ocpidriver` and
 
 ---
 
+### `atp_metrics.py` — one CSV and one plot per run
+
+```sh
+python3 tools/atp/atp_metrics.py RUN_DIR --hops 3 --out OUT_DIR
+```
+
+Reads the logs in `RUN_DIR`, converts each to epoch seconds, subtracts the run
+start and writes `OUT_DIR/metrics.csv` (one row per bin, default 1 s) and
+`OUT_DIR/metrics-<hops>hops.png`. Python 3 standard library; matplotlib for the plot.
+`--ping`, `--cut`, `--dataterm`, `--iperf` and `--slots` name a file when the
+folder holds several of a kind.
+
+| Column | Source and clock |
+|---|---|
+| route_changes | `routes-n*.log` (`ip -ts monitor route`, naive local time), else `04-routes.log` snapshots (UTC, lines that differ between snapshots) |
+| one_way_delay_ms | data terminal log `run.log` (`ts=` epoch), delivery minus submit per message. Never filled from ping |
+| round_trip_delay_ms | `time=` of each reply in the `ping -D` log (`ping_epoch`), mean per bin. Round trip, not one way. Empty without a ping log or without `time=` values |
+| loss_packets | data terminal log, else `ping -D` log (icmp_seq gaps), else iperf3 server JSON (`lost_packets` per interval) |
+| repair_events, repair_time_s | `ping -D` log and a harness cut time (`harness_cut_epoch_after=` or a `cut link` / `SILENCE` line in `timeline.txt`). From the harness cut time, not a MAC event |
+| routing_load_pct_of_own_slots | simulator `slots.log` (`t=` ms plus `ev=start unix_ms=`): own-slot PDUs with routing bytes over own-slot PDUs sent |
+| voice_latency_per_hop_ms | no source; always empty |
+
+A column with no source in the folder stays empty. The `#` lines at the top of
+the CSV give source and clock per column, or the reason it is empty, and the
+run totals (sent, delivered, lost, route changes, repair time). The unit test is
+`tests/test_atp_metrics.py` (ctest `atp_metrics_unit`).
+
 ## The Wireshark dissector
 
 [`wireshark/hh_manet.lua`](wireshark/hh_manet.lua) decodes the two payload
