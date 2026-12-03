@@ -15,6 +15,7 @@
 # Settings (environment):
 #   NODES=4  TOPOLOGY=line|ring|mesh  SCENARIO=line|ring-cut  CAPACITY=256
 #   CONVERGE=30 (seconds before traffic)  TEST_S=30 (seconds of ping)  IPERF_S=20
+#   ALLOC=1 turns on demand-driven slot allocation in the bridge (default 0 = fixed slots)
 #   BRIDGE=path/to/hh-slot-bridge  OLSRD2=olsrd2  OUT=output directory
 #   BRIDGE=build/hh-ring-bridge BRIDGE_LOG=0 runs the same test through the frame rings
 #   (hh-ring-bridge has no --log, so BRIDGE_LOG=0 leaves it out)
@@ -29,6 +30,7 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 export NODES=${NODES:-4} TOPOLOGY=${TOPOLOGY:-line} SCENARIO=${SCENARIO:-line} CAPACITY=${CAPACITY:-256}
 export CONVERGE=${CONVERGE:-30} TEST_S=${TEST_S:-30} IPERF_S=${IPERF_S:-20}
 export BRIDGE=${BRIDGE:-$HERE/../../build/hh-slot-bridge} OLSRD2=${OLSRD2:-olsrd2}
+export ALLOC=${ALLOC:-0}
 export RING_RADIOD=${RING_RADIOD:-0} RADIOD=${RADIOD:-$HERE/../../build/radiod/radiod}
 export OUT=${OUT:-$PWD/slot-mesh-out}
 BRIDGE_PID=""
@@ -56,6 +58,8 @@ run_local() {
 run() {
     local i k dst cut=0 mtu ringargs=() ringfmt="/dev/shm/hh-ring-$$-%u" slot_size logargs=(--log "$OUT/slots.log")
     [ "${BRIDGE_LOG:-1}" = 0 ] && logargs=()
+    local allocargs=()
+    [ "$ALLOC" = 1 ] && allocargs=(--alloc)
     [ -x "$BRIDGE" ] || { echo "slot-mesh: bridge not found: $BRIDGE" >&2; exit 2; }
     command -v "$OLSRD2" >/dev/null || { echo "slot-mesh: $OLSRD2 not found" >&2; exit 2; }
     mkdir -p "$OUT" || exit 3
@@ -91,7 +95,7 @@ run() {
 
     mkfifo "$OUT/control"
     "$BRIDGE" --nodes "$NODES" --topology "$TOPOLOGY" --capacity "$CAPACITY" --control "$OUT/control" \
-        "${logargs[@]}" "${ringargs[@]}" --pcap "$OUT/run.pcap" --summary "$OUT/bridge.summary" \
+        "${logargs[@]}" "${ringargs[@]}" "${allocargs[@]}" --pcap "$OUT/run.pcap" --summary "$OUT/bridge.summary" \
         >"$OUT/bridge.out" 2>"$OUT/bridge.err" &
     BRIDGE_PID=$!
     for _ in $(seq 1 50); do
