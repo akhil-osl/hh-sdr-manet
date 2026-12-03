@@ -5,7 +5,9 @@ import unittest
 from hosttest.controller import Controller
 from hosttest.gui import App
 from hosttest.status import HeadRow, NeighbourRow, parse_snapshot
-from hosttest.status_gui import StatusWindow, head_values, neighbour_values
+from hosttest.alarms import AlarmRecord, RAISED, Severity
+from hosttest.status_gui import (StatusWindow, alarm_values, elapsed_text, head_values, history_values,
+                                 neighbour_values)
 
 
 def display_available() -> bool:
@@ -28,6 +30,18 @@ class ValuesTest(unittest.TestCase):
         self.assertEqual(neighbour_values(row),
                          ("0x0002", "2 (0x00000002)", "48 qdB", "--", "--", "9", "4", "0x0002", "1.0 s", "live"))
         self.assertEqual(neighbour_values(NeighbourRow(2, 2, "--", "--", "--", 9, 4, 0, 9.0, True))[9], "STALE")
+
+
+class AlarmValuesTest(unittest.TestCase):
+    def test_elapsed_time_from_the_start(self):
+        self.assertEqual(elapsed_text(3725.9), "+1:02:05")
+        self.assertEqual(elapsed_text(-3), "+0:00:00")
+
+    def test_alarm_and_history_cells(self):
+        rec = AlarmRecord(130.0, "node 7", Severity.MINOR, "A5", "node 2", RAISED, "not heard")
+        self.assertEqual(alarm_values(rec, 100.0), ("Minor", "Neighbour not heard (node 2)", "+0:00:30", "not heard"))
+        self.assertEqual(history_values(rec, 100.0),
+                         ("+0:00:30", "node 7", "Minor", "raised", "Neighbour not heard (node 2)", "not heard"))
 
 
 @unittest.skipUnless(display_available(), "no display for Tk")
@@ -78,6 +92,20 @@ class StatusWindowTest(unittest.TestCase):
         first = app.open_status()
         self.assertIs(app.open_status(), first)
         app.ctl.shutdown()
+
+
+    def test_alarms_are_shown_per_node_with_the_history_below(self):
+        eng = self.ctl.alarms
+        eng.reset("board")
+        eng.set_monitoring(0.0, True)
+        eng.on_read(1.0, "no reply", None, None, None)
+        self.win.refresh()
+        groups = self.win.active.get_children()
+        self.assertEqual([self.win.active.item(g, "text") for g in groups], ["board"])
+        child = self.win.active.get_children(groups[0])[0]
+        self.assertEqual(self.win.active.item(child, "values")[:2], ("Major", "Status source lost"))
+        self.assertEqual([self.win.history.item(i, "values")[3] for i in self.win.history.get_children()], ["raised"])
+        self.assertIn("placeholder", self.win.history_note.get())
 
 
 if __name__ == "__main__":

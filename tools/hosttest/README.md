@@ -18,6 +18,7 @@ are examples. Only the fake board in `tests/` has been used so far.
 cli.py / gui.py      operator interfaces (gui.py is a thin Tkinter view)
 controller.py        GUI state, worker thread and event queue, no Tkinter
 status.py            link status and neighbour table: parsing, ages, stale marking
+alarms.py            alarm engine: active alarms per node and a bounded history, on an injected clock
 session.py           builds the runner and everything under it from a config
 runner.py            connect, read identity, run the test list, log each test
 command.py           send one command, wait for its tag, return a verdict
@@ -67,7 +68,7 @@ them yet (U-03). The checks are in `hosttest/netplan.py` and run without a displ
 
 File > Link status... opens the link status window. Start runs the board's own
 `radioctl opencpi get` for `rx_ber crc_ok_count`, `rx_ber crc_bad_count` and
-`rx_fts link_status` over ssh every 2 s (the commands in `docs/BOARD-RUNBOOK.md`,
+`rx_fts link_status`, and `radioctl status` for `operational`, over ssh every 2 s (the commands in `docs/BOARD-RUNBOOK.md`,
 section 5; nothing new on the board). It does not use the test link, but it is one
 task like a test run, so a test run waits until Stop. Needs key login to the board
 (`ssh -o BatchMode=yes`, no password prompt) and the `status` section in the config.
@@ -101,6 +102,47 @@ at `127.0.0.1` and the same port:
 ```bash
 python3 tests/run_fake_board.py --port 9000 [--value 7]
 ```
+
+## Alarms
+
+The link status window also shows alarms, built only from the values above. Active
+alarms are listed per node, under the node id from the snapshot (the config's
+`board.name` until a snapshot has been read). Below them is the history: every raise
+and clear, and the Info events, newest first. The history keeps a fixed number of
+records and drops the oldest first. Times are seconds from the start of reading, taken
+from the clock the controller was given (`time.monotonic` in the application), never
+the system clock. The engine and its conditions run without a display (`hosttest/alarms.py`).
+
+Severity levels: Critical, Major, Minor, Info. No alarm below uses Critical.
+
+| Code | Alarm | Severity | Source | Raise | Clear |
+|---|---|---|---|---|---|
+| A1 | Status source lost | Major | ssh read | The last read failed, or no good read for `T_SOURCE` | The next good read |
+| A2 | Snapshot writer stopped | Major | snapshot `seq` | `seq` has not changed for `T_SNAP` (not judged while A1 is raised) | `seq` changes |
+| A3 | No good frames | Minor | `crc_ok_count` | Link verdict `down` on `NO_FRAMES_READS` good reads in a row | Link verdict `up` |
+| A4 | Counter reset | Info | `crc_ok_count` | The link verdict is `unknown` after an earlier good read: the count went backwards | None. History event only |
+| A5 | Neighbour not heard | Minor | snapshot `superframe`, neighbour `heard_sf` | `superframe - heard_sf` is more than `N_SF` for that neighbour | The neighbour is heard again within `N_SF` |
+| A6 | Bad frame rate | Minor | `crc_bad_count` | The count rose by more than `BAD_RATE` since the previous read | `BAD_CLEAR_READS` reads in a row with a rise of `BAD_RATE` or less |
+| A7 | Radio not operational | Major | `radioctl status`, `operational` | `operational=0` | `operational=1` |
+
+A3 also fires when the link is fine but nobody is sending, because the good frame
+count only rises while frames flow. A5 is derived from `heard_sf`; it is not the MAC
+`NEIGHBOUR_SILENT` event. A reply with no `operational` value (the board rejects
+`status` before the radio application starts) changes nothing for A7. Time-outs are
+judged only while reading; stopping the read does not raise A1.
+
+The numbers that set these conditions are placeholders. They are all in one place,
+`AlarmLimits` in `hosttest/alarms.py`:
+
+| Name | Field | Placeholder | Used by |
+|---|---|---|---|
+| `T_SOURCE` | `source_timeout_s` | 10 s | A1 |
+| `T_SNAP` | `snapshot_timeout_s` | 10 s | A2 |
+| `NO_FRAMES_READS` | `no_frames_reads` | 3 reads | A3 |
+| `N_SF` | `neighbour_silent_sf` | 10 superframes | A5 |
+| `BAD_RATE` | `bad_frames_per_read` | 5 frames per read | A6 |
+| `BAD_CLEAR_READS` | `bad_clear_reads` | 3 reads | A6 |
+| History size | `history_size` | 200 records | History |
 
 ## Config
 
@@ -183,6 +225,6 @@ ctest --test-dir build -R hosttest --output-on-failure
 ```
 
 `tests/fake_board.py` is a scripted loopback server standing in for a board, and
-`FakeSsh`, which answers the status read with radioctl-format text. It is test
+`FakeSsh`, which answers the status read with radioctl-format text, including a `status` reply with `operational`. It is test
 code only. The tests run no ssh and use no hardware. The status window cannot be
 tried without a board; `run_fake_board.py` does not serve it.

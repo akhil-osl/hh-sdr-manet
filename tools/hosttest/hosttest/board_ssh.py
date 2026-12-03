@@ -1,8 +1,9 @@
 """Read link counters from a board over ssh, using the board's own radioctl.
 
 Only commands that already exist on a board are used (docs/BOARD-RUNBOOK.md,
-section 5): `radioctl opencpi get <worker> <property>`. Each prints key=value
-lines: worker, property, value, type, access. No board change is needed.
+section 5): `radioctl opencpi get <worker> <property>` and `radioctl status`.
+Each prints key=value lines (for opencpi get: worker, property, value, type,
+access). No board change is needed.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ class StatusError(ValueError):
 
 
 SNAPSHOT_MARK = "hh-snapshot"
+STATUS_MARK = "hh-status"
 
 READS = (("rx_ber", "crc_ok_count"), ("rx_ber", "crc_bad_count"),
          ("rx_fts", "link_status"))
@@ -29,9 +31,21 @@ def remote_command(cfg: StatusConfig) -> str:
     radioctl = f"./radioctl -s {shlex.quote(cfg.radiod_socket)} opencpi get"
     gets = " && ".join(f"{radioctl} {w} {p}" for w, p in READS)
     line = f"cd {shlex.quote(cfg.radioctl_dir)} && {gets}"
+    # radioctl status is rejected before the application starts: that is not a failure of the read
+    line += (f" && {{ echo {STATUS_MARK}; ./radioctl -s {shlex.quote(cfg.radiod_socket)} status "
+             "2>/dev/null; true; }")
     if cfg.snapshot_file:   # a missing file is not a failure: the marker then has no text after it
         line += f" && {{ echo {SNAPSHOT_MARK}; cat {shlex.quote(cfg.snapshot_file)} 2>/dev/null; true; }}"
     return line
+
+
+def parse_operational(text: str) -> int | None:
+    """The `operational` value of a radioctl status reply, or None if there is no usable one."""
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key == "operational" and value in ("0", "1"):
+            return int(value)
+    return None
 
 
 def parse_reads(text: str) -> dict[str, int]:
@@ -85,9 +99,11 @@ class SshStatusSource:
         if done.returncode != 0:
             detail = (done.stderr or done.stdout).strip().splitlines()
             return False, {}, f"ssh failed ({done.returncode}): {detail[0] if detail else 'no output'}"
-        reads, _, snap_text = done.stdout.partition(SNAPSHOT_MARK + "\n")
+        body, _, snap_text = done.stdout.partition(SNAPSHOT_MARK + "\n")
+        reads, _, status_text = body.partition(STATUS_MARK + "\n")
         try:
             found: dict = parse_reads(reads)
+            found["operational"] = parse_operational(status_text)
             found["snapshot"] = parse_snapshot(snap_text) if snap_text.strip() else None
             return True, found, ""
         except (StatusError, SnapshotError) as exc:

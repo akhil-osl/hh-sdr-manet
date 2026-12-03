@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Callable
 
+from .alarms import AlarmEngine
 from .results import UNKNOWN
 from .session import Session, build_session
 from .status import StatusModel
@@ -30,8 +31,10 @@ class StatusNotConfigured(Exception):
 
 
 class Controller:
-    def __init__(self, build: Callable[..., Session] = build_session) -> None:
+    def __init__(self, build: Callable[..., Session] = build_session,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._build = build
+        self.clock = clock
         self._events: queue.Queue = queue.Queue()
         self._worker: threading.Thread | None = None
         self._was_connected = False
@@ -45,6 +48,7 @@ class Controller:
         self.records: list[dict] = []
         self.last_by_test: dict[str, dict] = {}
         self.status = StatusModel()
+        self.alarms = AlarmEngine()
         self.status_running = False
         self._status_stop = threading.Event()
 
@@ -64,6 +68,7 @@ class Controller:
         self.status.clear()
         source = session.status_source
         self.status.snapshot_expected = bool(source and source.expects_snapshot)
+        self.alarms.reset(session.config.board.name)
 
     @property
     def loaded(self) -> bool:
@@ -98,11 +103,12 @@ class Controller:
             raise StatusNotConfigured("the config has no status section")
         source = self.session.status_source
         self._status_stop.clear()
+        self.alarms.set_monitoring(self.clock(), True)
 
         def poll_status(_runner) -> None:
             while not self._status_stop.is_set():
                 ok, counters, reason = source.read()
-                self._events.put(("status", time.monotonic(), ok, counters, reason))
+                self._events.put(("status", self.clock(), ok, counters, reason))
                 self._status_stop.wait(period_s)
 
         self._start(poll_status, self.link)
@@ -190,10 +196,15 @@ class Controller:
 
     def _apply_status(self, at: float, ok: bool, counters: dict, reason: str) -> None:
         snapshot = counters.pop("snapshot", None) if ok else None
+        operational = counters.pop("operational", None) if ok else None
         self.status.set_reading(at, counters if ok else None, "" if ok else reason, snapshot)
+        view = self.status.view(at)
+        head = view.heads[0] if ok and not view.error and view.heads else None
+        self.alarms.on_read(at, view.error, head, snapshot, operational)
 
     def _finish(self) -> None:
         self.running = False
+        self.alarms.set_monitoring(self.clock(), False)
         self.status_running = False
         self.cancelling = False
         if self._connected():

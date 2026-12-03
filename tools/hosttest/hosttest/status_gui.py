@@ -5,7 +5,6 @@ were not just read are shown as STALE, in grey, never as live.
 """
 from __future__ import annotations
 
-import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -16,6 +15,7 @@ REFRESH_MS = 500
 LIVE_COLOUR = "#1b5e20"
 DOWN_COLOUR = "#b71c1c"
 STALE_COLOUR = "#757575"
+SEVERITY_COLOURS = {"Critical": "#880e4f", "Major": "#b71c1c", "Minor": "#e65100", "Info": "#455a64"}
 
 HEAD_COLUMNS = (("head", "RF head", 80), ("link", "Link", 80),
                 ("good", "Good frames", 110), ("bad", "Bad frames", 110),
@@ -26,6 +26,31 @@ NEIGHBOUR_COLUMNS = (("air", "Address (16-bit)", 110), ("node", "Node id (32-bit
                      ("snr", "SNR", 80), ("rssi", "RSSI", 80), ("per", "PER from", 80),
                      ("heard", "Last heard (sf)", 110), ("rx", "Frames rx", 80),
                      ("flags", "Valid bits", 80), ("age", "Age", 70), ("state", "State", 70))
+
+
+ALARM_COLUMNS = (("severity", "Severity", 80), ("alarm", "Alarm", 240),
+                 ("since", "Since", 90), ("text", "Detail", 460))
+
+HISTORY_COLUMNS = (("time", "Time", 90), ("node", "Node", 100), ("severity", "Severity", 80),
+                   ("state", "State", 70), ("alarm", "Alarm", 240), ("text", "Detail", 340))
+
+
+def elapsed_text(seconds: float) -> str:
+    """Seconds from the start of monitoring as +H:MM:SS."""
+    s = max(0, int(seconds))
+    return f"+{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+def alarm_values(alarm, origin: float) -> tuple:
+    """Table cells for one active alarm."""
+    return (alarm.severity.label, alarm.name + (f" ({alarm.subject})" if alarm.subject else ""),
+            elapsed_text(alarm.time - origin), alarm.text)
+
+
+def history_values(rec, origin: float) -> tuple:
+    """Table cells for one history record."""
+    return (elapsed_text(rec.time - origin), rec.node, rec.severity.label, rec.state,
+            rec.name + (f" ({rec.subject})" if rec.subject else ""), rec.text)
 
 
 def age_text(age_s: float) -> str:
@@ -56,6 +81,7 @@ class StatusWindow(tk.Toplevel):
         self.note = tk.StringVar()
         self.node_text = tk.StringVar()
         self.neighbour_note = tk.StringVar()
+        self.history_note = tk.StringVar()
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
@@ -76,11 +102,31 @@ class StatusWindow(tk.Toplevel):
         ttk.Label(box, textvariable=self.node_text).grid(row=0, column=0, sticky="w")
         self.neighbours = self._table_in(box, 1, NEIGHBOUR_COLUMNS, 4)
         ttk.Label(box, textvariable=self.neighbour_note).grid(row=2, column=0, sticky="w")
+        self.active = self._alarm_table("Active alarms (per node)", 3, ALARM_COLUMNS, 4, tree=True)
+        self.history = self._alarm_table("Alarm history", 4, HISTORY_COLUMNS, 8)
+        ttk.Label(self, textvariable=self.history_note).grid(row=5, column=0, sticky="w", padx=PAD, pady=(0, PAD))
 
     def _table(self, title: str, row: int, columns, height: int) -> ttk.Treeview:
         box = ttk.LabelFrame(self, text=title, padding=PAD)
         box.grid(row=row, column=0, sticky="nsew", padx=PAD, pady=(0, PAD))
         return self._table_in(box, 0, columns, height)
+
+    def _alarm_table(self, title: str, row: int, columns, height: int, tree: bool = False) -> ttk.Treeview:
+        """An alarm table in its own frame. With tree=True the first column holds the node groups."""
+        box = ttk.LabelFrame(self, text=title, padding=PAD)
+        box.grid(row=row, column=0, sticky="nsew", padx=PAD, pady=(0, PAD))
+        table = ttk.Treeview(box, columns=[c[0] for c in columns], show="tree headings" if tree else "headings",
+                             height=height, selectmode="none")
+        if tree:
+            table.heading("#0", text="Node")
+            table.column("#0", width=120, anchor="w")
+        for key, heading, width in columns:
+            table.heading(key, text=heading)
+            table.column(key, width=width, anchor="w")
+        for name, colour in SEVERITY_COLOURS.items():
+            table.tag_configure(name, foreground=colour)
+        table.grid(row=0, column=0, sticky="nsew")
+        return table
 
     def _table_in(self, box, row: int, columns, height: int) -> ttk.Treeview:
         """A table inside a frame, at a grid row."""
@@ -114,10 +160,13 @@ class StatusWindow(tk.Toplevel):
         if not self.winfo_exists():
             return
         ctl = self.ctl
-        view = ctl.status.view(time.monotonic())
+        now = ctl.clock()
+        ctl.alarms.tick(now)
+        view = ctl.status.view(now)
         self._fill(self.heads, [(head_values(r), r.stale, r.link == "down")
                                 for r in view.heads])
         self._fill(self.neighbours, [(neighbour_values(r), r.stale, False) for r in view.neighbours])
+        self._fill_alarms(ctl.alarms)
         self.node_text.set(view.node_text)
         self.neighbour_note.set(view.neighbour_note)
         if view.error:
@@ -130,6 +179,20 @@ class StatusWindow(tk.Toplevel):
         self.start_button.state(["!disabled" if ready else "disabled"])
         self.stop_button.state(["!disabled" if ctl.status_running else "disabled"])
         self.after(REFRESH_MS, self.refresh)
+
+    def _fill_alarms(self, engine) -> None:
+        """Redraw the active alarms grouped per node, and the history, newest first."""
+        origin = engine.origin or 0.0
+        self.active.delete(*self.active.get_children())
+        for node, alarms in engine.grouped().items():
+            parent = self.active.insert("", "end", text=node, open=True)
+            for a in alarms:
+                self.active.insert(parent, "end", values=alarm_values(a, origin), tags=(a.severity.label,))
+        self.history.delete(*self.history.get_children())
+        for rec in reversed(engine.history()):
+            self.history.insert("", "end", values=history_values(rec, origin), tags=(rec.severity.label,))
+        self.history_note.set(f"History keeps the last {engine.limits.history_size} records "
+                              "(size is a placeholder); the oldest is dropped first.")
 
     @staticmethod
     def _fill(tree: ttk.Treeview, rows: list) -> None:
