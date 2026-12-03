@@ -43,4 +43,17 @@ if(HH_BUILD_TESTS)
     COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/opencpi/selftest/ocpi-selftest.sh
             ${CMAKE_CURRENT_BINARY_DIR}/ocpi)
   set_tests_properties(check_atp_ocpi PROPERTIES SKIP_RETURN_CODE 77)
+
+  # atp_metrics.py (run metrics CSV and plot) against a tiny recorded fixture.
+  # Standard library only; the plot check is skipped if matplotlib is absent.
+  find_program(HH_PYTHON3 python3)
+  if(HH_PYTHON3)
+    add_test(NAME atp_metrics_unit
+      COMMAND ${HH_PYTHON3} -m unittest discover -s tests
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(atp_metrics_unit PROPERTIES
+      ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:${CMAKE_CURRENT_SOURCE_DIR}/tests")
+  else()
+    message(STATUS "python3 not found: atp_metrics_unit not registered")
+  endif()
 endif()
