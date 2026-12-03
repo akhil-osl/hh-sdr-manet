@@ -64,6 +64,7 @@ cmake --build build -j8
 - `/hello`: data message.
 - `/voice hi`: voice class message.
 - `/hangup`: both show `[call] ended`.
+- `/group TEXT`: group send (unicast copy per node), see below.
 - Other commands: `/reject`, `/video TEXT`. Ctrl-D or Ctrl-C to quit.
 
 **Notes:**
@@ -216,7 +217,7 @@ They run in real time with libcoap's minimum timeout of 1 s, about 6 s in all. R
 - The board run on two Rev3 boards is not done yet.
 - The DSCP value for the data class is not decided.
 - The node id to IP table (D11) is not yet confirmed by the project owner.
-- Group and broadcast messages (NON to a multicast address) are not in scope yet.
+- Group send is one unicast copy per node. A single message to a multicast or broadcast address is not in scope.
 - Message security (OSCORE, RFC 8613) waits for the security decision.
 
 ## Priority classes
@@ -233,6 +234,14 @@ They run in real time with libcoap's minimum timeout of 1 s, about 6 s in all. R
 Each destination and class has its own CoAP session and so its own socket, marked once with the class DSCP, so a retransmission keeps its class. A received stream is therefore one source IP and port, and Message IDs are counted per stream.
 
 CoAP allows one outstanding message per session (NSTART 1). A second voice message waits for the ACK of the first, while the first message of each other class can already be on the wire. The values above are placeholders until the unknown entry U-01 is settled.
+
+## Group send (unicast copy per node)
+
+`/group TEXT` in `chat` mode, or `hh_dt_group_send()`, sends the same message once to every node in the `--peer` table except the sender's own id. Each copy is a separate unicast CoAP message through `hh_dt_send_class()` (data class for `/group`), so it has its own session, DSCP, CON or NON setting (`--retries 0` for NON) and loss counting. Nothing new is on the wire.
+
+- A copy that is refused (for example the class queue is full) is logged with its node and status, and the other copies are still sent. The command prints how many copies were queued and how many failed. With no other node in the table nothing is sent.
+- The sender logs `event=group_copy group=ID to=NODE class=... len=...` for each copy and `event=group_send group=ID ... queued=N failed=M` for the message. The group id is a counter local to the sender and appears only in this log, not in the CoAP message. A receiver cannot tell that a message belongs to a group.
+- Copies to one node leave in queue order, so the k-th `group_copy` to a node is that node's k-th `tx` line. `tools/atp/atp-dataterm-table.py` uses this to match copies.
 
 ## Voice call setup
 
