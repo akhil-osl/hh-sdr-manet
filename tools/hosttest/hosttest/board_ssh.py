@@ -11,12 +11,14 @@ import subprocess
 from typing import Callable
 
 from .config import StatusConfig
-
+from .status import SnapshotError, parse_snapshot
 
 
 class StatusError(ValueError):
     """A board reply that does not hold the expected properties."""
 
+
+SNAPSHOT_MARK = "hh-snapshot"
 
 READS = (("rx_ber", "crc_ok_count"), ("rx_ber", "crc_bad_count"),
          ("rx_fts", "link_status"))
@@ -26,7 +28,10 @@ def remote_command(cfg: StatusConfig) -> str:
     """One shell line for the board: the three property reads, stopping at the first failure."""
     radioctl = f"./radioctl -s {shlex.quote(cfg.radiod_socket)} opencpi get"
     gets = " && ".join(f"{radioctl} {w} {p}" for w, p in READS)
-    return f"cd {shlex.quote(cfg.radioctl_dir)} && {gets}"
+    line = f"cd {shlex.quote(cfg.radioctl_dir)} && {gets}"
+    if cfg.snapshot_file:   # a missing file is not a failure: the marker then has no text after it
+        line += f" && {{ echo {SNAPSHOT_MARK}; cat {shlex.quote(cfg.snapshot_file)} 2>/dev/null; true; }}"
+    return line
 
 
 def parse_reads(text: str) -> dict[str, int]:
@@ -60,6 +65,10 @@ class SshStatusSource:
         self._cfg = cfg
         self._run = run
 
+    @property
+    def expects_snapshot(self) -> bool:
+        return bool(self._cfg.snapshot_file)
+
     def read(self) -> tuple[bool, dict, str]:
         """One read: (ok, counters by property name, reason). Never raises."""
         cfg = self._cfg
@@ -76,7 +85,10 @@ class SshStatusSource:
         if done.returncode != 0:
             detail = (done.stderr or done.stdout).strip().splitlines()
             return False, {}, f"ssh failed ({done.returncode}): {detail[0] if detail else 'no output'}"
+        reads, _, snap_text = done.stdout.partition(SNAPSHOT_MARK + "\n")
         try:
-            return True, parse_reads(done.stdout), ""
-        except StatusError as exc:
+            found: dict = parse_reads(reads)
+            found["snapshot"] = parse_snapshot(snap_text) if snap_text.strip() else None
+            return True, found, ""
+        except (StatusError, SnapshotError) as exc:
             return False, {}, str(exc)

@@ -258,6 +258,24 @@ static void test_max_payload_follows_capacity(void)
     HH_ASSERT_EQ_INT(slot_a.st.messages_tx, 1);   /* the largest allowed frame does fit */
 }
 
+/* Voice, video and data bytes and slots are counted apart and add up to the user bytes. */
+static void test_class_counters(void)
+{
+    reset();
+    HH_ASSERT_OK(setup_node(&slot_a, &mac_a, A, NET, 1, 200, a_tx, NULL));
+    send_n(&mac_a, HH_FRAME_DATA, HH_MAC_CLASS_VOICE, B, 20);
+    send_n(&mac_a, HH_FRAME_DATA, HH_MAC_CLASS_VOICE, B, 20);
+    send_n(&mac_a, HH_FRAME_DATA, HH_MAC_CLASS_DATA, B, 30);
+    run_ms(&slot_a, 1);
+    HH_ASSERT_EQ_INT(slot_a.st.class_bytes[HH_MAC_CLASS_VOICE], 50);
+    HH_ASSERT_EQ_INT(slot_a.st.class_bytes[HH_MAC_CLASS_VIDEO], 0);
+    HH_ASSERT_EQ_INT(slot_a.st.class_bytes[HH_MAC_CLASS_DATA], 35);
+    HH_ASSERT_EQ_INT(slot_a.st.class_slots[HH_MAC_CLASS_VOICE], 1);
+    HH_ASSERT_EQ_INT(slot_a.st.class_slots[HH_MAC_CLASS_VIDEO], 0);
+    HH_ASSERT_EQ_INT(slot_a.st.class_slots[HH_MAC_CLASS_DATA], 1);
+    HH_ASSERT_EQ_INT(slot_a.st.user_bytes, 85);
+}
+
 /* Routing and data share one capacity and are counted separately. */
 static void test_control_counts_against_capacity(void)
 {
@@ -553,7 +571,7 @@ static void test_alloc_positions_stay_put(void)
 static void test_alloc_clash_lower_id_keeps_slot(void)
 {
     hh_alloc_params_t ap;
-    hh_slot_pos_t pos = { 50, 0, 2, 10 };
+    hh_slot_pos_t pos = { 50, 0, 2, 10, false };
     uint8_t buf[64];
     size_t len;
 
@@ -612,7 +630,7 @@ static void test_logic_adds_crc(void)
 /* Wrong net and corrupted PDUs are dropped and counted. */
 static void test_receive_drops(void)
 {
-    hh_slot_pos_t pos = { 0, 0, 0, 0 };
+    hh_slot_pos_t pos = { 0, 0, 0, 0, false };
     uint8_t copy[256];
     reset();
     HH_ASSERT_OK(setup_node(&slot_a, &mac_a, A, NET, 1, 128, a_tx, NULL));
@@ -649,6 +667,7 @@ HH_TEST_MAIN_BEGIN("slot")
     HH_RUN(test_receive_path);
     HH_RUN(test_queue_report_empty);
     HH_RUN(test_queue_report_is_offered_load);
+    HH_RUN(test_class_counters);
     HH_RUN(test_offered_load_is_the_same_from_every_slot);
     HH_RUN(test_offered_load_rises_when_slots_are_short);
     HH_RUN(test_offered_load_forgets_silent_frames);

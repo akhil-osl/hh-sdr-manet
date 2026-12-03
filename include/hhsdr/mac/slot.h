@@ -48,6 +48,7 @@ typedef struct {
     uint32_t superframe;
     uint16_t frame;      /* within the superframe */
     uint16_t slot;       /* within the frame */
+    bool     slot_unknown; /* a received frame whose slot the PL did not report: taken from this radio's clock */
 } hh_slot_pos_t;
 
 /* Sends one PDU in the slot named by pos. Returns false if it could not. */
@@ -68,6 +69,8 @@ typedef struct {
     uint64_t slots_with_control; /* PDUs carrying at least one class 0 message */
     uint64_t slots_with_routing; /* PDUs carrying at least one routing message */
     uint64_t user_bytes;         /* class 1 to 4 messages, sub-headers included */
+    uint64_t class_bytes[HH_MAC_CLASS_COUNT]; /* user_bytes split by class; indices 1 to 4 are used */
+    uint64_t class_slots[HH_MAC_CLASS_COUNT]; /* PDUs carrying at least one message of the class */
     uint64_t messages_tx;
     uint64_t messages_dropped;   /* destination cannot be addressed on air */
     uint64_t rx_pdus;

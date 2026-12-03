@@ -719,4 +719,9 @@ void sn_print_accounting(FILE *o, const sn_result_t *r)
     fprintf(o, "own_slots_with_routing=%llu of %llu\n", (unsigned long long)s->slots_with_routing,
             (unsigned long long)s->pdus_tx);
     pct(o, "routing_slot_occupancy", s->slots_with_routing, s->pdus_tx);
+    fprintf(o, "class_bytes voice=%llu video=%llu data=%llu\n", (unsigned long long)s->class_bytes[HH_MAC_CLASS_VOICE],
+            (unsigned long long)s->class_bytes[HH_MAC_CLASS_VIDEO], (unsigned long long)s->class_bytes[HH_MAC_CLASS_DATA]);
+    fprintf(o, "class_slots voice=%llu video=%llu data=%llu of %llu own-slot PDUs\n",
+            (unsigned long long)s->class_slots[HH_MAC_CLASS_VOICE], (unsigned long long)s->class_slots[HH_MAC_CLASS_VIDEO],
+            (unsigned long long)s->class_slots[HH_MAC_CLASS_DATA], (unsigned long long)s->pdus_tx);
 }

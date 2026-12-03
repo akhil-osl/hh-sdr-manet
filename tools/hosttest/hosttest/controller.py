@@ -62,6 +62,8 @@ class Controller:
         self.records = []
         self.last_by_test = {}
         self.status.clear()
+        source = session.status_source
+        self.status.snapshot_expected = bool(source and source.expects_snapshot)
 
     @property
     def loaded(self) -> bool:
@@ -187,7 +189,8 @@ class Controller:
             self.last_by_test[record["check"]] = record
 
     def _apply_status(self, at: float, ok: bool, counters: dict, reason: str) -> None:
-        self.status.set_reading(at, counters if ok else None, "" if ok else reason)
+        snapshot = counters.pop("snapshot", None) if ok else None
+        self.status.set_reading(at, counters if ok else None, "" if ok else reason, snapshot)
 
     def _finish(self) -> None:
         self.running = False

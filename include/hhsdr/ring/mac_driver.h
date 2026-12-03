@@ -21,6 +21,10 @@ typedef struct {
     uint64_t rx_crc_bad;       /* frames the PL marked bad, not passed up */
     uint64_t rx_bad_descriptor;/* length larger than the slot, dropped */
     uint64_t rx_bad_width;     /* fixed-width mode: frame not of that width, or trailer length too large */
+    uint64_t rx_slot_unknown;  /* frames passed up whose descriptor had no valid receive slot */
+    uint64_t rx_slot_seen;     /* bit n set: a frame passed up had slot_in_frame n (slots 0 to 63) */
+    uint32_t rx_slot_last;     /* slot_in_frame of the last frame passed up */
+    uint32_t rx_super_last;    /* superframe of the last frame passed up */
 } hh_ring_mac_stats_t;
 
 typedef struct {

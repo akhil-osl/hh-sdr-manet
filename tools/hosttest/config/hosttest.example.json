@@ -13,7 +13,8 @@
     "ssh_target": "root@192.168.10.20",
     "radioctl_dir": "/opt/radhawk_each_worker_status",
     "radiod_socket": "/tmp/r.sock",
-    "timeout_s": 4.0
+    "timeout_s": 4.0,
+    "snapshot_file": "/tmp/hh-node.status"
   },
   "identity": {
     "command": "EXAMPLE_ID",
