@@ -2,7 +2,7 @@ import subprocess
 import unittest
 
 from fake_board import FakeSsh, radioctl_text
-from hosttest.board_ssh import SshStatusSource, StatusError, parse_reads, remote_command
+from hosttest.board_ssh import SshStatusSource, StatusError, parse_operational, parse_reads, remote_command
 from hosttest.config import StatusConfig
 
 CFG = StatusConfig("root@192.0.2.10", "/opt/radhawk_each_worker_status", "/tmp/r.sock", 2.0)
@@ -88,6 +88,31 @@ class SshSourceTest(unittest.TestCase):
         ok, _, reason = SshStatusSource(CFG, run=junk).read()
         self.assertFalse(ok)
         self.assertIn("crc_ok_count", reason)
+
+
+class OperationalTest(unittest.TestCase):
+    def test_the_status_reply_gives_operational(self):
+        self.assertEqual(parse_operational("state=running\noperational=0\nchannel=1\n"), 0)
+        self.assertEqual(parse_operational("state=running\noperational=1\n"), 1)
+
+    def test_a_rejected_or_odd_reply_gives_none(self):
+        for text in ("", "operational=2\n", "operational=x\n", "state=running\n"):
+            self.assertIsNone(parse_operational(text))
+
+    def test_the_remote_line_calls_status_without_making_it_a_failure(self):
+        cmd = remote_command(CFG)
+        self.assertIn("./radioctl -s /tmp/r.sock status 2>/dev/null; true; }", cmd)
+        self.assertNotIn("opencpi get rx_fts link_status && ./radioctl -s /tmp/r.sock status", cmd)
+
+    def test_the_source_returns_operational_and_none_when_status_is_rejected(self):
+        fake = FakeSsh()
+        source = SshStatusSource(CFG, fake)
+        fake.operational = 0
+        self.assertEqual(source.read()[1]["operational"], 0)
+        fake.operational = None
+        ok, found, _ = source.read()
+        self.assertTrue(ok)
+        self.assertIsNone(found["operational"])
 
 
 if __name__ == "__main__":

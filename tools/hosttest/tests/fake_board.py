@@ -117,6 +117,7 @@ class FakeSsh:
         self.frames_flow = True
         self.fail = ""
         self.hang = False
+        self.operational: int | None = None   # `operational` in the radioctl status reply; None means the board rejects status
         self.snapshot: str | None = None   # text after the marker; None means the board sends no marker
         self.calls: list[list] = []
 
@@ -130,6 +131,9 @@ class FakeSsh:
         if self.frames_flow:
             self.crc_ok += self.step
         text = radioctl_text(self.crc_ok, self.crc_bad, self.link_status)
+        text += "hh-status\n"
+        if self.operational is not None:
+            text += f"state=running\noperational={self.operational}\nchannel=1\n"
         if self.snapshot is not None:
             text += "hh-snapshot\n" + self.snapshot
         return subprocess.CompletedProcess(argv, 0, text, "")
