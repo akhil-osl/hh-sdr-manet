@@ -546,6 +546,44 @@ hh_status_t hh_dt_send_class(hh_dt_t *dt, hh_node_id_t to, hh_dt_class_t cls,
     return pend_add(dt, cls, to, HH_DT_PATH_MSG, data, len);
 }
 
+/* Group send (unicast copy per node), see dataterm.h. */
+hh_status_t hh_dt_group_send(hh_dt_t *dt, hh_node_id_t self, hh_dt_class_t cls,
+                             const uint8_t *data, size_t len, hh_dt_group_result_t *res)
+{
+    if (!res) return HH_ERR_INVAL;
+    memset(res, 0, sizeof *res);
+    hh_status_t s = check_message(dt, data, len);
+    if (s != HH_OK) return s;
+    if ((unsigned)cls >= HH_DT_CLASS_COUNT || cls == HH_DT_CLASS_SIGNAL) return HH_ERR_INVAL;
+    unsigned others = 0;
+    for (int i = 0; i < HH_DT_MAX_PEERS; i++)
+        if (dt->peers->p[i].used && dt->peers->p[i].node != self) others++;
+    if (!others) {
+        HH_LOGW(COMP, "group_send_no_peers", "self=%u", self);
+        return HH_ERR_NOTFOUND;
+    }
+    res->group_id = ++dt->group_next;
+    hh_status_t first = HH_OK;
+    for (int i = 0; i < HH_DT_MAX_PEERS; i++) {
+        const hh_dt_peer_addr_t *p = &dt->peers->p[i];
+        if (!p->used || p->node == self) continue;
+        s = hh_dt_send_class(dt, p->node, cls, data, len);
+        if (s == HH_OK) {
+            res->queued++;
+            HH_LOGI(COMP, "group_copy", "group=%u to=%u class=%s len=%zu", res->group_id,
+                    p->node, hh_dt_class_str(cls), len);
+        } else {
+            res->failed++;
+            if (first == HH_OK) first = s;
+            HH_LOGW(COMP, "group_copy_failed", "group=%u to=%u class=%s status=%s",
+                    res->group_id, p->node, hh_dt_class_str(cls), hh_status_str(s));
+        }
+    }
+    HH_LOGI(COMP, "group_send", "group=%u class=%s len=%zu queued=%u failed=%u", res->group_id,
+            hh_dt_class_str(cls), len, res->queued, res->failed);
+    return first;
+}
+
 /* True if the oldest message of a class can go now: its session has room. */
 static bool head_ready(hh_dt_t *dt, hh_dt_class_t cls)
 {

@@ -18,8 +18,8 @@ They test **only through interfaces that will still exist on hardware**:
 
 | Script | Talks to | Today | On the radio |
 |---|---|---|---|
-| `atp-iperf3.sh` | an IP address | network namespace | the mesh (`manet0`, U-06) |
-| `atp-mgen.sh` | an IP address | network namespace | the mesh (`manet0`, U-06) |
+| `atp-iperf3.sh` | an IP address | network namespace | the mesh (`manet0`) |
+| `atp-mgen.sh` | an IP address | network namespace | the mesh (`manet0`) |
 | `atp-capture.sh` | a network interface | `veth0` | `manet0` |
 | `atp-decode.sh` | a pcap file | analysis host | analysis host |
 | `atp-radioctl.sh` | `radioctl` (public CLI) | mock backend | real backend |
@@ -72,7 +72,7 @@ threshold, the script records the measurement and refuses to call it good.
 silently passing.
 
 `time_source` is always `"system"`. Timestamps come from the host clock, not
-the radio PHC, because the time plane does not exist yet (U-07).
+the radio PHC, because the time plane does not exist yet.
 
 ---
 
@@ -122,7 +122,7 @@ run are counted too.
 on one node from a receive time on another. Pass `--clock-synced` only when
 that is true, for example when both ends run on one host. Without it, a
 `--max-latency-ms` check reports `blocked`. On the radio, synchronised time is
-the job of the time plane, which does not exist yet (U-07).
+the job of the time plane, which does not exist yet.
 
 ### `atp-capture.sh` — packet capture
 
@@ -135,7 +135,7 @@ The radio only captures. The pcap is decoded afterwards on an analysis host.
 
 A capture can only see what the radio exposes as an interface. User IP
 traffic will cross `manet0`. The MANET's own beacon and routing frames have no
-defined capture point yet (U-16).
+defined capture point yet.
 
 ### `atp-radioctl.sh` — control-plane checks
 
@@ -170,7 +170,7 @@ them is a limit on the total, not a rate.
 
 The lifecycle expectations are radiod's documented behaviour, not invented
 limits. Today radiod always runs the mock backend. It has no hardware backend
-to select, because the PL/OpenCPI contracts are unspecified (U-03, U-04). The
+to select, because the PL/OpenCPI contracts are unspecified. The
 checks are therefore validated against the mock only. They use nothing but
 `radioctl`, so they run unchanged once a real backend exists.
 
@@ -234,11 +234,11 @@ opencpi/atp-ocpi.sh analyze --case ber-01 --log dma_stream.log -o ev
 | Application TC-15 | `--case apl-15` | every limit must be given: `--min-duration-s`, `--min-words-per-s`, `--max-loss-delta`, `--max-gap-growth` |
 | Application TC-16 | `watch --case apl-16` | `dma_stream` alive at start and end; no "finished on its own"; counter lines keep arriving; no new kernel error |
 | BER TC-1 | `--case ber-01` | `in_sync` true on every line; `err_count` 0; `bit_count` at least 9.2 Gbit; at least 600 s |
-| Operator TC-3 to 7, 10, 11; Application TC-4, 5, 8 to 14 | not automated yet | need CNF-07 or a method from QA (U-20) |
+| Operator TC-3 to 7, 10, 11; Application TC-4, 5, 8 to 14 | not automated yet | need CNF-07 or a method from QA |
 
 **Where the specification gives no number, there is no default.** The
 criterion is measured and the result is `unjudged` until the agreed number is
-passed (U-20). Kernel errors are counted with the pattern `board_stream.sh`
+passed. Kernel errors are counted with the pattern `board_stream.sh`
 itself uses (`oops|bad page`); change it with `--dmesg-pattern`.
 
 A log where a counter goes down (the application restarted mid-log), where a
@@ -253,6 +253,70 @@ a fake `/sys` and `/proc`, and shims for `ps`, `dmesg`, `ocpidriver` and
 `sleep`. It runs every case twice, with host tools and with BusyBox's.
 
 ---
+
+### `atp_metrics.py` — one CSV and one plot per run
+
+```sh
+python3 tools/atp/atp_metrics.py RUN_DIR --hops 3 --out OUT_DIR
+```
+
+Reads the logs in `RUN_DIR`, converts each to epoch seconds, subtracts the run
+start and writes `OUT_DIR/metrics.csv` (one row per bin, default 1 s) and
+`OUT_DIR/metrics-<hops>hops.png`. Python 3 standard library; matplotlib for the plot.
+`--ping`, `--cut`, `--dataterm`, `--iperf` and `--slots` name a file when the
+folder holds several of a kind.
+
+| Column | Source and clock |
+|---|---|
+| route_changes | `routes-n*.log` (`ip -ts monitor route`, naive local time), else `04-routes.log` snapshots (UTC, lines that differ between snapshots) |
+| one_way_delay_ms | data terminal log `run.log` (`ts=` epoch), delivery minus submit per message. Never filled from ping |
+| round_trip_delay_ms | `time=` of each reply in the `ping -D` log (`ping_epoch`), mean per bin. Round trip, not one way. Empty without a ping log or without `time=` values |
+| loss_packets | data terminal log, else `ping -D` log (icmp_seq gaps), else iperf3 server JSON (`lost_packets` per interval) |
+| repair_events, repair_time_s | `ping -D` log and a harness cut time (`harness_cut_epoch_after=` or a `cut link` / `SILENCE` line in `timeline.txt`). From the harness cut time, not a MAC event |
+| routing_load_pct_of_own_slots | simulator `slots.log` (`t=` ms plus `ev=start unix_ms=`): own-slot PDUs with routing bytes over own-slot PDUs sent |
+| voice_latency_per_hop_ms | no source; always empty |
+
+A column with no source in the folder stays empty. The `#` lines at the top of
+the CSV give source and clock per column, or the reason it is empty, and the
+run totals (sent, delivered, lost, route changes, repair time). The unit test is
+`tests/test_atp_metrics.py` (ctest `atp_metrics_unit`).
+## Data terminal across the Docker mesh
+
+`atp-dataterm-run.py` runs `apps/dataterm` on mesh nodes A, B and C
+(`tools/olsrd2-mesh-emulation`, topology `chain`, so A and C reach each other only
+through B). `atp-dataterm-table.py` turns its log into tables. Python standard
+library only.
+
+| Mode | What it runs |
+|---|---|
+| `messages` | Every ordered pair (6), CON and NON, `-c` messages each (default 50, `-i` 100 ms, `-s` 64 bytes) |
+| `calls` | Call setup A to C: accepted and hung up, rejected, no answer |
+| `groups` | `/group` typed on each of A, B and C (CON and NON), `-c` group messages each. Group send (unicast copy per node), one unicast copy to each of the two other nodes. Table per sender, type and recipient |
+
+The runner stamps each output line of each dataterm process with the Docker host
+clock when it reads the line. dataterm logs no time. The stamps are not board
+clocks and include the `docker exec` pipe delay. The run directory holds `run.log`,
+`routes.txt`, `results.md` (one row per pair and type: count, delivered, loss,
+min/mean/max delivery time; call transitions with their times) and `messages.csv`
+(one line per message: source, destination, class, DSCP, submit time, delivery
+time, delivered or lost). `groups` adds `group-messages.csv`, one line per copy with its group id. Class and DSCP are the values dataterm logged, not read
+from the wire. Only data class messages are sent (`send` mode).
+
+Setup, from the repo root, after `mesh.sh up 3 chain default` and about 30 s for routes:
+
+```bash
+for n in A B C; do
+  docker exec f01-$n mkdir -p /opt/dt
+  docker cp build/apps/dataterm/dataterm f01-$n:/opt/dt/dataterm
+done
+docker exec f01-A ldd /opt/dt/dataterm | grep 'not found'     # prints nothing when complete
+tools/atp/atp-dataterm-run.py messages -o evidence/t2507/<date>
+tools/atp/atp-dataterm-run.py calls -o evidence/t2507/<date>
+tools/atp/atp-dataterm-run.py groups -o evidence/t2507/<date>
+```
+
+The runner refuses to start unless A reaches C and C reaches A via B. Re-run the
+table from a log with `atp-dataterm-table.py RUN_DIR`.
 
 ## The Wireshark dissector
 
@@ -285,7 +349,7 @@ past the version field, exactly as `hh_beacon_decode` refuses it.
   therefore use private pcap link types instead of a header: `DLT_USER0` for
   beacons and `DLT_USER1` for routing updates. This is a test-tooling
   convention, not an air format.
-- **On the radio, MANET frames have no defined capture point yet** (U-16).
+- **On the radio, MANET frames have no defined capture point yet**.
   Until one exists, the dissector decodes captures generated from the
   encoder, not live radio traffic.
 

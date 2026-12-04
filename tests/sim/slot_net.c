@@ -42,6 +42,7 @@ typedef struct {
     uint8_t       pdu[HH_PDU_MAX_LEN];
     uint32_t      next_hello, next_tc;
     hh_entry_t    entry;
+    unsigned      resets;       /* power cycles so far, mixed into the entry seed */
 } node_t;
 
 struct slot_net {
@@ -60,6 +61,8 @@ struct slot_net {
     unsigned    n_events;
     uint32_t    rng;
     uint32_t    gen_ms, run_ms;
+    uint32_t    adv_ms;     /* time reached by sn_advance */
+    bool        adv_on;
     uint64_t    pdus, tx_outside, collision_ev, channel_ev, corrupt_ev, route_changes, routing_fail;
 };
 
@@ -113,7 +116,8 @@ static void lose_for(slot_net_t *n, const node_t *tx, unsigned rx_id, pk_state_t
 static void send_app(node_t *nd, uint32_t id, const uint8_t *payload, uint16_t len, unsigned next)
 {
     slot_net_t *n = nd->net;
-    hh_mac_result_t r = hh_mac_send(&nd->mac, HH_FRAME_DATA, HH_MAC_CLASS_DATA, next, 0, payload, len);
+    hh_mac_class_t cls = payload[3] ? (hh_mac_class_t)payload[3] : HH_MAC_CLASS_DATA;   /* the flow's class, kept by relays */
+    hh_mac_result_t r = hh_mac_send(&nd->mac, HH_FRAME_DATA, cls, next, 0, payload, len);
     if (r == HH_MAC_ACCEPTED) return;
     mark(n, id, r == HH_MAC_TRY_AGAIN ? PK_QUEUE_DROP : PK_SCHED_REJECT);
     LOGF(n, "t=%u ev=send_refused node=%u pkt=%u result=%s\n", t_rel(n), (unsigned)nd->id, id,
@@ -289,6 +293,44 @@ void sn_config_default(sn_config_t *c, uint16_t nodes)
     c->tc_bytes = 40;              /* TODO: placeholder size */
 }
 
+/* Starts the MAC, slot scheduler and entry logic of node index i. A joiner owns no slot. */
+static bool init_node(slot_net_t *n, unsigned i, bool joiner)
+{
+    const sn_config_t *cfg = &n->cfg;
+    node_t *nd = &n->nodes[i];
+    hh_mac_config_t mc;
+    hh_slot_config_t sc;
+
+    nd->net = n;
+    nd->id = i + 1u;
+    nd->slot = i;
+    hh_mac_config_default(&mc, nd->id, &n->clock);
+    mc.receive = on_mac_rx;
+    mc.receive_ctx = nd;
+    mc.report_period_sf = 0;
+    if (hh_mac_init(&nd->mac, &mc) != HH_MAC_OK || hh_mac_open(&nd->mac) != HH_MAC_OK) return false;
+    hh_mac_set_state(&nd->mac, joiner ? HH_MAC_WAIT_TIME : HH_MAC_STEADY);
+    hh_slot_config_default(&sc, nd->id, cfg->net_id);
+    sc.slots_per_frame = cfg->slots_per_frame;
+    sc.frames_per_superframe = cfg->frames_per_superframe;
+    sc.slot_ms = cfg->slot_ms;
+    sc.capacity = cfg->capacity;
+    sc.own_slots = joiner ? 0 : 1ull << i;
+    sc.entry_slots = cfg->entry_slots;
+    sc.epoch_ms = EPOCH_MS;
+    if (hh_slot_init(&nd->sl, &sc, &n->clock, &nd->mac, on_tx, nd) != HH_OK) return false;
+    if (cfg->entry_slots) {
+        hh_entry_params_t ep;
+        hh_entry_params_default(&ep);
+        if (cfg->entry_params) ep = *cfg->entry_params;
+        if (hh_entry_init(&nd->entry, &ep, &sc, cfg->seed + nd->resets) != HH_OK ||
+            hh_slot_attach_entry(&nd->sl, &nd->entry) != HH_OK)
+            return false;
+    }
+    if (cfg->alloc && hh_slot_enable_alloc(&nd->sl, cfg->alloc) != HH_OK) return false;
+    return true;
+}
+
 /* Creates the network with its nodes, MACs and schedulers. Returns NULL if the configuration is invalid. */
 slot_net_t *sn_create(const sn_config_t *cfg)
 {
@@ -296,7 +338,7 @@ slot_net_t *sn_create(const sn_config_t *cfg)
     unsigned entry_count = 0;
     for (uint64_t m = cfg ? cfg->entry_slots : 0; m; m &= m - 1u) entry_count++;
     if (!cfg || cfg->nodes < 2 || cfg->nodes > SN_MAX_NODES || cfg->nodes + entry_count > cfg->slots_per_frame ||
-        cfg->slots_per_frame > HH_SLOT_FRAME_MAX || cfg->joiners >= cfg->nodes ||
+        cfg->slots_per_frame > HH_SLOT_FRAME_MAX || cfg->joiners > cfg->nodes ||
         (cfg->joiners && !cfg->entry_slots))
         return NULL;
     n = calloc(1, sizeof *n);
@@ -313,35 +355,7 @@ slot_net_t *sn_create(const sn_config_t *cfg)
 
     for (unsigned i = 0; i < cfg->nodes; i++) {
         node_t *nd = &n->nodes[i];
-        hh_mac_config_t mc;
-        hh_slot_config_t sc;
-        bool joiner;
-        nd->net = n;
-        nd->id = i + 1u;
-        nd->slot = i;
-        hh_mac_config_default(&mc, nd->id, &n->clock);
-        mc.receive = on_mac_rx;
-        mc.receive_ctx = nd;
-        mc.report_period_sf = 0;
-        if (hh_mac_init(&nd->mac, &mc) != HH_MAC_OK || hh_mac_open(&nd->mac) != HH_MAC_OK) { sn_destroy(n); return NULL; }
-        joiner = i >= cfg->nodes - cfg->joiners;
-        hh_mac_set_state(&nd->mac, joiner ? HH_MAC_WAIT_TIME : HH_MAC_STEADY);
-        hh_slot_config_default(&sc, nd->id, cfg->net_id);
-        sc.slots_per_frame = cfg->slots_per_frame;
-        sc.frames_per_superframe = cfg->frames_per_superframe;
-        sc.slot_ms = cfg->slot_ms;
-        sc.capacity = cfg->capacity;
-        sc.own_slots = joiner ? 0 : 1ull << i;
-        sc.entry_slots = cfg->entry_slots;
-        sc.epoch_ms = EPOCH_MS;
-        if (hh_slot_init(&nd->sl, &sc, &n->clock, &nd->mac, on_tx, nd) != HH_OK) { sn_destroy(n); return NULL; }
-        if (cfg->entry_slots) {
-            hh_entry_params_t ep;
-            hh_entry_params_default(&ep);
-            if (cfg->entry_params) ep = *cfg->entry_params;
-            if (hh_entry_init(&nd->entry, &ep, &sc, cfg->seed) != HH_OK ||
-                hh_slot_attach_entry(&nd->sl, &nd->entry) != HH_OK) { sn_destroy(n); return NULL; }
-        }
+        if (!init_node(n, i, i >= cfg->nodes - cfg->joiners)) { sn_destroy(n); return NULL; }
         nd->next_hello = (uint32_t)((uint64_t)i * cfg->hello_interval_ms / cfg->nodes);
         nd->next_tc = (uint32_t)((uint64_t)i * cfg->tc_interval_ms / cfg->nodes);
     }
@@ -355,6 +369,15 @@ void sn_destroy(slot_net_t *n)
     free(n->nodes);
     free(n->pkts);
     free(n);
+}
+
+/* Power-cycles a node without a word: its MAC, slots and entry state start again with no slot and a new
+ * seed for the back-off draws. Call sn_join to start its entry. */
+hh_status_t sn_reset(slot_net_t *n, unsigned node)
+{
+    if (!n || node < 1 || node > n->cfg.nodes || !n->cfg.entry_slots) return HH_ERR_INVAL;
+    n->nodes[node - 1].resets++;
+    return init_node(n, node - 1u, true) ? HH_OK : HH_ERR_INVAL;
 }
 
 /* Starts network entry on a node that owns no slot. */
@@ -382,6 +405,12 @@ const hh_entry_t *sn_entry(const slot_net_t *n, unsigned node)
 uint64_t sn_own_slots(const slot_net_t *n, unsigned node)
 {
     return n && node >= 1 && node <= n->cfg.nodes ? n->nodes[node - 1].sl.cfg.own_slots : 0;
+}
+
+/* Returns the demand table of a node, or NULL for an invalid node number. */
+const hh_alloc_table_t *sn_demand(const slot_net_t *n, unsigned node)
+{
+    return n && node >= 1 && node <= n->cfg.nodes ? &n->nodes[node - 1].sl.demand : NULL;
 }
 
 /* Returns the MAC of a node, or NULL for an invalid node number. */
@@ -460,7 +489,7 @@ static void generate(slot_net_t *n)
             n->next_gen[f] += fl->interval_ms;
             if (id == MAX_PKTS) return;
             memset(buf, 0x5A, fl->size > sizeof buf ? sizeof buf : fl->size);
-            buf[0] = APP_MAGIC; buf[1] = (uint8_t)f; buf[2] = 0; buf[3] = 0;
+            buf[0] = APP_MAGIC; buf[1] = (uint8_t)f; buf[2] = 0; buf[3] = fl->cls;
             put32(buf + 4, id);
             buf[8] = (uint8_t)fl->dst; buf[9] = 0;
             n->pkts[id] = (pkt_t){ .flow = (uint8_t)f, .state = PK_INFLIGHT, .gen_ms = t, .enq_ms = t };
@@ -545,6 +574,28 @@ void sn_run(slot_net_t *n, uint32_t gen_ms, uint32_t drain_ms)
     }
     for (uint32_t i = 0; i < n->n_pkts; i++)
         if (n->pkts[i].state == PK_INFLIGHT) n->pkts[i].state = PK_DEADLINE;
+}
+
+/* Runs ms more milliseconds with traffic on, from where the last call stopped. For tests that act between runs. */
+void sn_advance(slot_net_t *n, uint32_t ms)
+{
+    if (!n->adv_on) {
+        n->adv_on = true;
+        n->gen_ms = n->run_ms = UINT32_MAX;
+        if (n->route_changes == 0) sn_compute_routes(n);
+    }
+    for (uint32_t end = n->adv_ms + ms; n->adv_ms < end; n->adv_ms += n->cfg.slot_ms) {
+        n->now = EPOCH_MS + n->adv_ms;
+        generate(n);
+        routing_messages(n);
+        sn_step(n);
+    }
+}
+
+/* Returns the slot scheduler of a node, or NULL for an invalid node number. */
+const hh_slot_t *sn_slot(const slot_net_t *n, unsigned node)
+{
+    return n && node >= 1 && node <= n->cfg.nodes ? &n->nodes[node - 1].sl : NULL;
 }
 
 /* ---- results ---- */
@@ -668,4 +719,9 @@ void sn_print_accounting(FILE *o, const sn_result_t *r)
     fprintf(o, "own_slots_with_routing=%llu of %llu\n", (unsigned long long)s->slots_with_routing,
             (unsigned long long)s->pdus_tx);
     pct(o, "routing_slot_occupancy", s->slots_with_routing, s->pdus_tx);
+    fprintf(o, "class_bytes voice=%llu video=%llu data=%llu\n", (unsigned long long)s->class_bytes[HH_MAC_CLASS_VOICE],
+            (unsigned long long)s->class_bytes[HH_MAC_CLASS_VIDEO], (unsigned long long)s->class_bytes[HH_MAC_CLASS_DATA]);
+    fprintf(o, "class_slots voice=%llu video=%llu data=%llu of %llu own-slot PDUs\n",
+            (unsigned long long)s->class_slots[HH_MAC_CLASS_VOICE], (unsigned long long)s->class_slots[HH_MAC_CLASS_VIDEO],
+            (unsigned long long)s->class_slots[HH_MAC_CLASS_DATA], (unsigned long long)s->pdus_tx);
 }

@@ -159,6 +159,10 @@ void hh_entry_params_default(hh_entry_params_t *p)
     p->apply_lead = 2;     /* TODO: not set by the specification */
     p->t_confirm = 2;      /* TODO: not set by the specification */
     p->n_leave = 3;        /* TODO: not decided */
+    p->t_age = 5;          /* TODO: example value of the design note, not agreed */
+    p->t_quarantine = 3;   /* TODO: example value of the design note, not agreed */
+    p->n_found = 4;        /* TODO: example value, set from the time-to-net-ready budget */
+    p->found_jitter = 2;   /* TODO: example value, not decided */
 }
 
 /* Mixes the seed and the node id into a non-zero generator state. */
@@ -197,6 +201,7 @@ hh_status_t hh_entry_init(hh_entry_t *e, const hh_entry_params_t *p, const hh_sl
     if (p->be_min > p->be_max || p->be_max > 15u || !p->r_max || !p->c_max || !p->t_grant ||
         !p->slots_wanted || !p->n_leave)
         return HH_ERR_INVAL;
+    if (p->n_found && p->n_found <= p->n_listen) return HH_ERR_INVAL;   /* join a net you can hear before founding */
 
     memset(e, 0, sizeof *e);
     e->p = *p;
@@ -208,6 +213,7 @@ hh_status_t hh_entry_init(hh_entry_t *e, const hh_entry_params_t *p, const hh_sl
     e->valid = valid;
     e->entry_slots = cfg->entry_slots;
     e->rng = mix_seed(seed, cfg->node_id);
+    e->rng_found = mix_seed(seed ^ 0x464F554Eu, cfg->node_id);
     e->own = cfg->own_slots;
     e->state = e->own ? HH_ENTRY_MEMBER : HH_ENTRY_OFF;
     return HH_OK;
@@ -230,11 +236,40 @@ static void start_listen(hh_entry_t *e, const hh_slot_pos_t *pos)
     e->listen_end = pos->abs_slot + (uint64_t)e->p.n_listen * e->sp_super;
 }
 
+/* Returns the log name of an attempt outcome. */
+const char *hh_entry_outcome_name(hh_entry_outcome_t o)
+{
+    switch (o) {
+    case HH_ENTRY_ATTEMPT_GRANTED: return "granted";
+    case HH_ENTRY_ATTEMPT_NO_GRANT: return "no_grant";
+    case HH_ENTRY_ATTEMPT_GAVE_UP: return "gave_up";
+    default: return "none";
+    }
+}
+
+/* Ends the open join request with its outcome: records it and logs one line. */
+static void end_attempt(hh_entry_t *e, hh_entry_outcome_t o)
+{
+    if (!e->attempt_open) return;
+    e->attempt_open = false;
+    e->last_attempt.seq++;
+    e->last_attempt.outcome = o;
+    HH_LOGI(COMP, "join_attempt", "node=%u attempt=%u backoff=%u outcome=%s", e->node_id,
+            e->last_attempt.attempt, e->last_attempt.backoff, hh_entry_outcome_name(o));
+}
+
+/* Ends the open request after a failure: gave_up if that was the last try, otherwise no_grant. */
+static void end_attempt_failed(hh_entry_t *e)
+{
+    end_attempt(e, e->state == HH_ENTRY_HOLDOFF ? HH_ENTRY_ATTEMPT_GAVE_UP : HH_ENTRY_ATTEMPT_NO_GRANT);
+}
+
 /* Draws the number of entry opportunities to skip from the current window. */
 static void start_backoff(hh_entry_t *e)
 {
     e->state = HH_ENTRY_BACKOFF;
     e->backoff = (rng_next(&e->rng) >> 8) % (1u << e->be);
+    e->drawn = e->backoff;
     HH_LOGD(COMP, "backoff", "node=%u be=%u skip=%u", e->node_id, e->be, e->backoff);
 }
 
@@ -245,6 +280,7 @@ static void new_episode(hh_entry_t *e, const hh_slot_pos_t *pos)
     e->tries = 0;
     e->cycles = 0;
     e->attempt = 0;
+    e->attempt_open = false;
     start_listen(e, pos);
 }
 
@@ -276,16 +312,35 @@ static void fail_attempt(hh_entry_t *e, const hh_slot_pos_t *pos, hh_entry_act_t
     e->tries++;
     if (e->tries >= e->p.r_max) end_cycle(e, pos, act);
     else start_backoff(e);
+    end_attempt_failed(e);
 }
 
-/* Starts joining. Only a radio that owns no slot may join. */
+/* Restarts the founding wait from this slot. Hearing a net pushes the founding time away. */
+static void arm_founding(hh_entry_t *e, const hh_slot_pos_t *pos)
+{
+    e->found_at = pos->abs_slot + e->found_wait;
+}
+
+/* Starts an entry episode: the founding wait and the listen time begin now. */
+static void begin_join(hh_entry_t *e, const hh_slot_pos_t *pos)
+{
+    e->st.t_start = pos->abs_slot;
+    e->st.joined = false;
+    if (e->p.n_found) {
+        uint32_t jitter = rng_next(&e->rng_found) % ((uint32_t)e->p.found_jitter + 1u);
+        e->found_wait = (uint64_t)(e->p.n_found + jitter) * e->sp_super;
+        arm_founding(e, pos);
+    }
+    new_episode(e, pos);
+}
+
+/* Starts joining. Only a radio that owns no slot may join. A radio that hears nothing for the
+ * founding wait founds a net instead (see hh_entry_tick). */
 hh_status_t hh_entry_join(hh_entry_t *e, const hh_slot_pos_t *pos)
 {
     if (!e || !pos) return HH_ERR_INVAL;
     if (e->state != HH_ENTRY_OFF && e->state != HH_ENTRY_REFUSED) return HH_ERR_STATE;
-    e->st.t_start = pos->abs_slot;
-    e->st.joined = false;
-    new_episode(e, pos);
+    begin_join(e, pos);
     HH_LOGI(COMP, "join_start", "node=%u sf=%u slot=%u", e->node_id, pos->superframe, pos->slot);
     return HH_OK;
 }
@@ -315,6 +370,9 @@ bool hh_entry_on_opportunity(hh_entry_t *e, const hh_slot_pos_t *pos, hh_entry_c
     r->free_slots = e->valid & ~e->busy & ~e->entry_slots;
 
     e->req_out = true;
+    e->attempt_open = true;
+    e->last_attempt.attempt = e->attempt;
+    e->last_attempt.backoff = e->drawn;
     e->state = HH_ENTRY_WAIT_GRANT;
     e->deadline = pos->abs_slot + (uint64_t)e->p.t_grant * e->sp_frame;
     e->st.requests_tx++;
@@ -334,6 +392,7 @@ static void joiner_accept_grant(hh_entry_t *e, const hh_slot_pos_t *pos, const h
     e->req_out = false;
     e->state = HH_ENTRY_GRANTED;
     e->st.t_granted = pos->abs_slot;
+    end_attempt(e, HH_ENTRY_ATTEMPT_GRANTED);
     HH_LOGD(COMP, "grant_rx", "node=%u slots=%llx apply_at=%u", e->node_id, (unsigned long long)g->slots,
             g->apply_at);
 }
@@ -357,6 +416,7 @@ static void joiner_accept_reject(hh_entry_t *e, const hh_slot_pos_t *pos, const 
         e->state = HH_ENTRY_REFUSED;   /* TODO: report the fault; the MAC has no reason code for it */
         break;
     }
+    end_attempt_failed(e);
 }
 
 /* ---- member side ---- */
@@ -406,8 +466,13 @@ static void member_on_request(hh_entry_t *e, const hh_slot_pos_t *pos, uint16_t 
     uint64_t cand;
 
     if (e->state != HH_ENTRY_MEMBER || e->leaving) return;
-    if (dst != HH_PDU_ADDR_BROADCAST || !((e->entry_slots >> pos->slot) & 1u)) {
+    if (dst != HH_PDU_ADDR_BROADCAST) {
         e->st.bad_commands++;
+        return;
+    }
+    /* An unknown receive slot cannot be checked, so the request is taken. */
+    if (!pos->slot_unknown && !((e->entry_slots >> pos->slot) & 1u)) {
+        e->st.wrong_slot++;
         return;
     }
     e->st.requests_rx++;
@@ -496,6 +561,7 @@ void hh_entry_on_command(hh_entry_t *e, const hh_slot_pos_t *pos, uint16_t src, 
     rc = hh_entry_cmd_decode(body, len, &c);
     if (rc == HH_ERR_UNSUPPORTED) { e->st.unknown_commands++; return; }
     if (rc != HH_OK) { e->st.bad_commands++; return; }
+    if (e->found_at && c.id != HH_ENTRY_CMD_REQUEST) arm_founding(e, pos);   /* a member is talking: a net exists */
 
     switch (c.id) {
     case HH_ENTRY_CMD_REQUEST:
@@ -515,7 +581,11 @@ void hh_entry_on_command(hh_entry_t *e, const hh_slot_pos_t *pos, uint16_t src, 
         } else if (mine) {
             e->st.ignored_responses++;
         } else {
-            if (c.id == HH_ENTRY_CMD_GRANT) e->busy |= c.u.grant.slots;
+            if (c.id == HH_ENTRY_CMD_GRANT) {
+                e->busy |= c.u.grant.slots;
+                /* A member granted slots this radio owns: they were aged out elsewhere. Give them up. */
+                if (e->state == HH_ENTRY_MEMBER && !e->leaving) e->lost |= c.u.grant.slots & e->own;
+            }
             if (e->state == HH_ENTRY_MEMBER) member_heard_answer(e, dst, &c);
         }
         break;
@@ -538,9 +608,13 @@ void hh_entry_on_pdu(hh_entry_t *e, const hh_slot_pos_t *pos, uint16_t src, uint
     hh_entry_prov_t *p;
 
     if (!e || !pos) return;
-    if (!((e->entry_slots >> pos->slot) & 1u)) e->busy |= 1ull << pos->slot;
+    if (e->found_at && claims) arm_founding(e, pos);   /* a PDU with claims is a member's: a net exists */
+    if (!pos->slot_unknown && !((e->entry_slots >> pos->slot) & 1u)) e->busy |= 1ull << pos->slot;
     e->busy |= claims;
     if (!claims) return;
+    /* Two radios claim a slot: the lower node id keeps it. */
+    if (e->state == HH_ENTRY_MEMBER && !e->leaving && (claims & e->own) && src < e->node_id)
+        e->lost |= claims & e->own;
 
     for (unsigned i = 0; i < HH_ENTRY_PEERS_MAX; i++) {
         if (e->peers[i].used && e->peers[i].src == src) peer = &e->peers[i];
@@ -554,6 +628,8 @@ void hh_entry_on_pdu(hh_entry_t *e, const hh_slot_pos_t *pos, uint16_t src, uint
         peer->src = src;
     }
     peer->claims = claims;
+    peer->last_sf = pos->superframe;
+    peer->aged = false;
 
     p = find_prov(e, src);
     if (p && !p->is_reject && (p->slots & claims)) p->used = false;   /* confirmed by its first burst */
@@ -648,9 +724,32 @@ void hh_entry_tick(hh_entry_t *e, const hh_slot_pos_t *pos, hh_entry_act_t *act)
     memset(act, 0, sizeof *act);
     if (!e || !pos) return;
 
+    if (e->lost) {
+        /* Another radio with a lower id claims slots of this radio: give them up. Join again
+         * if none is left. */
+        e->own &= ~e->lost;
+        e->lost = 0;
+        act->own_changed = true;
+        act->own_slots = e->own;
+        e->st.conflicts++;
+        HH_LOGW(COMP, "slot_conflict", "node=%u own=%llx", e->node_id, (unsigned long long)e->own);
+        if (!e->own) begin_join(e, pos);
+    }
+    for (unsigned i = 0; i < HH_ENTRY_PEERS_MAX; i++) {
+        hh_entry_peer_t *q = &e->peers[i];
+        if (!q->used) continue;
+        if (e->p.t_age && !q->aged && pos->superframe >= q->last_sf + e->p.t_age) {
+            q->aged = true;   /* silent too long: the slots stay unused through the quarantine */
+            q->free_sf = pos->superframe + e->p.t_quarantine;
+            e->st.aged_out++;
+            HH_LOGD(COMP, "peer_aged", "node=%u peer=%u free_sf=%u", e->node_id, q->src, q->free_sf);
+        }
+        if (q->aged && pos->superframe >= q->free_sf) q->used = false;
+    }
     for (unsigned i = 0; i < HH_ENTRY_PEERS_MAX; i++) {
         hh_entry_peer_t *q = &e->peers[i];
         if (q->used && q->release_at && pos->superframe >= q->release_at) {
+            act->released[act->n_released++] = q->src;
             q->claims &= ~q->release_slots;
             q->release_at = 0;
             if (!q->claims) q->used = false;
@@ -662,6 +761,20 @@ void hh_entry_tick(hh_entry_t *e, const hh_slot_pos_t *pos, hh_entry_act_t *act)
             if (!p->is_reject) e->st.lapsed_grants++;
             p->used = false;
         }
+    }
+
+    if (e->found_at && pos->abs_slot >= e->found_at &&
+        (e->state == HH_ENTRY_LISTEN || e->state == HH_ENTRY_BACKOFF || e->state == HH_ENTRY_WAIT_GRANT ||
+         e->state == HH_ENTRY_HOLDOFF)) {
+        /* Nothing was heard for the whole founding wait. Only the event is reported: which slot the
+         * founder takes and the state of the MAC are not defined yet (U-23). */
+        e->state = HH_ENTRY_FOUNDER;
+        e->found_at = 0;
+        e->req_out = false;
+        act->found = true;
+        act->found_sf = pos->superframe;
+        HH_LOGI(COMP, "net_founded", "node=%u sf=%u", e->node_id, pos->superframe);
+        return;
     }
 
     switch (e->state) {
@@ -701,4 +814,17 @@ void hh_entry_tick(hh_entry_t *e, const hh_slot_pos_t *pos, hh_entry_act_t *act)
     default:
         break;
     }
+}
+
+/* Takes the slot set the allocator chose. A radio that is not a member, or is leaving, keeps what it has. */
+void hh_entry_set_own(hh_entry_t *e, uint64_t own)
+{
+    if (!e || e->state != HH_ENTRY_MEMBER || e->leaving) return;
+    e->own = own & e->valid & ~e->entry_slots;
+}
+
+/* Returns the slots of grants still waiting for the joining radio's first burst. */
+uint64_t hh_entry_provisional(const hh_entry_t *e)
+{
+    return e ? provisional_slots(e, NULL) : 0;
 }

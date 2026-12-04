@@ -114,6 +114,13 @@ typedef struct {
     uint8_t      data[HH_DT_PAYLOAD_MAX];
 } hh_dt_pending_t;
 
+/* Outcome of one group send (unicast copy per node). */
+typedef struct {
+    uint32_t group_id;   /* counter local to this sender, 0 if nothing was attempted */
+    uint16_t queued;     /* copies accepted by hh_dt_send_class() */
+    uint16_t failed;     /* copies refused, each logged with node and status */
+} hh_dt_group_result_t;
+
 typedef struct hh_dt {
     struct coap_context_t *ctx;
     const hh_clock_t      *clock;
@@ -135,6 +142,7 @@ typedef struct hh_dt {
     hh_call_event_fn       call_event;
     void                  *call_event_ctx;
     hh_dt_counters_t       counters;
+    uint32_t               group_next;   /* last group id handed out */
 } hh_dt_t;
 
 /* Opens the CoAP endpoint. port 0 picks a free port. dscp is 0 to 63 and is
@@ -159,6 +167,19 @@ hh_status_t hh_dt_send(hh_dt_t *dt, hh_node_id_t to, const uint8_t *data, size_t
  * dscp given to hh_dt_open(). */
 hh_status_t hh_dt_send_class(hh_dt_t *dt, hh_node_id_t to, hh_dt_class_t cls,
                              const uint8_t *data, size_t len);
+
+/* Group send (unicast copy per node): queues the same message once, through
+ * hh_dt_send_class(), for every node in the peer table except self. Each copy
+ * is a separate unicast CoAP message with its own session, class, DSCP and
+ * loss counting. Nothing is multicast or broadcast, and nothing is added to the
+ * wire: the group id appears only in this sender's log, as event=group_copy.
+ * A copy that is refused is logged and the others are still sent. res always
+ * holds the counts. Returns HH_OK when every copy was queued, the first
+ * failure status when any was not, HH_ERR_NOTFOUND when the table holds no
+ * node other than self, HH_ERR_INVAL for bad arguments or the signalling class
+ * (nothing attempted). */
+hh_status_t hh_dt_group_send(hh_dt_t *dt, hh_node_id_t self, hh_dt_class_t cls,
+                             const uint8_t *data, size_t len, hh_dt_group_result_t *res);
 
 /* Voice call setup, see call.h. Signalling leaves in the signalling class
  * (DSCP CS5) as CoAP POST to /call. HH_ERR_NOTFOUND if the destination is not

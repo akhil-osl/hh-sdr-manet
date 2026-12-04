@@ -47,6 +47,7 @@ typedef struct {
     sn_config_t cfg;
     const char *topology, *prefix, *ifname, *log_path, *pcap_path, *summary_path, *control_path;
     unsigned    duration_s;
+    int         use_alloc;   /* --alloc: demand-driven slot allocation with the default parameters */
 } opts_t;
 
 static slot_net_t *g_net;
@@ -67,6 +68,7 @@ static void usage(void)
           "  --seed N             random seed (default 1)\n"
           "  --netns-prefix P     namespace name prefix (default n)\n"
           "  --ifname NAME        TAP name in each namespace (default tap0)\n"
+          "  --alloc              demand-driven slot allocation, default parameters (all placeholders)\n"
           "  --control FILE       FIFO read for lines 'down A B' and 'up A B'\n"
           "  --duration S         stop after S seconds (default 0 = until SIGINT or SIGTERM)\n"
           "  --log FILE           key=value event log\n"
@@ -86,6 +88,7 @@ static int parse(int argc, char **argv, opts_t *o)
     for (int i = 1; i < argc; i++) {
         const char *k = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(k, "-h") || !strcmp(k, "--help")) return 0;
+        if (!strcmp(k, "--alloc")) { o->use_alloc = 1; continue; }
         if (!v) { fprintf(stderr, "missing value for %s\n", k); return 0; }
         i++;
         if (!strcmp(k, "--nodes")) o->cfg.nodes = (uint16_t)atoi(v);
@@ -225,6 +228,9 @@ static void print_summary(FILE *o, const opts_t *op, const sn_result_t *r, uint6
             op->cfg.slot_ms, (unsigned long long)run_ms);
     fprintf(o, "capacity_bytes=%u capacity_is_placeholder=yes max_packet_bytes=%u fragmentation=excluded\n",
             op->cfg.capacity, max_payload);
+    if (op->use_alloc)
+        fprintf(o, "alloc=on gone_slots=%u (placeholder) hold_slots=%u (placeholder) rot_period=%u (placeholder)\n",
+                (unsigned)op->cfg.alloc->gone_slots, (unsigned)op->cfg.alloc->hold_slots, (unsigned)op->cfg.alloc->rot_period);
     fprintf(o, "routing=real (processes on the TAP interfaces) link_loss_permille=%u seed=%u\n",
             op->cfg.loss_permille, op->cfg.seed);
     fprintf(o, "== nodes ==\n");
@@ -260,6 +266,7 @@ int main(int argc, char **argv)
     struct pollfd pf[SN_MAX_NODES + 1];
     uint64_t start, next, slot_ns;
     sn_result_t res;
+    hh_alloc_params_t alloc_params;   /* must outlive sn_create: the network keeps the pointer */
     struct timespec wall;
     unsigned nfds;
 
@@ -270,6 +277,10 @@ int main(int argc, char **argv)
         sn_pcap_header(pcap);
         op.cfg.pdu_hook = sn_pcap_hook;
         op.cfg.hook_ctx = pcap;
+    }
+    if (op.use_alloc) {
+        hh_alloc_params_default(&alloc_params, op.cfg.slots_per_frame);
+        op.cfg.alloc = &alloc_params;
     }
     op.cfg.rx_hook = to_tap;
     g_net = sn_create(&op.cfg);

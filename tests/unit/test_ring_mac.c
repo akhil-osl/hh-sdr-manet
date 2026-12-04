@@ -6,6 +6,7 @@
 #include "hhsdr/ring/mac_driver.h"
 #include "hhsdr/core/log.h"
 #include "fake_pl.h"
+#include "slot_bridge_frames.h"
 #include "hh_test.h"
 #include <stdalign.h>
 #include <string.h>
@@ -146,6 +147,37 @@ static void test_class_is_most_urgent(void)
     HH_ASSERT_EQ_INT(d.traffic_class, HH_RING_CLASS_EMERGENCY);
 }
 
+/* A TAP frame marked EF, AF41 or unmarked reaches the TX ring with the voice, video or data class. */
+static void test_dscp_reaches_ring_class(void)
+{
+    static const struct { uint8_t dscp; uint8_t ring_class; } tab[] = {
+        { 46, HH_RING_CLASS_VOICE }, { 34, HH_RING_CLASS_VIDEO }, { 0, HH_RING_CLASS_DATA },
+    };
+
+    for (unsigned i = 0; i < sizeof tab / sizeof tab[0]; i++) {
+        uint8_t f[14 + 20 + 8 + 40] = { 0 };
+        hh_ring_tx_desc_t d;
+        hh_ring_slot_t s;
+        br_tx_t t;
+
+        reset(16);
+        br_mac_for_node(f, B);                         /* destination link address */
+        br_mac_for_node(f + 6, A);
+        f[12] = 0x08;                                  /* IPv4 */
+        f[14] = 0x45;
+        f[14 + 1] = (uint8_t)(tab[i].dscp << 2);
+        f[14 + 9] = 17;                                /* UDP, not the routing port */
+        f[34 + 2] = 0x13; f[34 + 3] = 0x89;            /* port 5001 */
+        HH_ASSERT_EQ_INT(br_from_eth(f, sizeof f, &t), BR_OK);
+        HH_ASSERT_EQ_INT(hh_mac_send(&na.mac, t.kind, t.cls, t.dst, 0, t.ip, t.ip_len), HH_MAC_ACCEPTED);
+        run_ms(&na, 1);
+        HH_ASSERT_OK(peek_tx(&na, &d));
+        HH_ASSERT_EQ_INT(d.traffic_class, tab[i].ring_class);
+        hh_ring_consume_peek(&na.region.tx, &s);
+        hh_ring_consume_release(&na.region.tx, &s, 0);
+    }
+}
+
 /* A PDU built in the last frame of a superframe is targeted at frame 0 of the next. */
 static void test_target_wraps_superframe(void)
 {
@@ -197,6 +229,9 @@ static void test_end_to_end(void)
     t_now = EPOCH + FRAME_MS;                        /* B hears it in frame 1, slot 0 */
     HH_ASSERT_OK(fake_pl_receive(&nb.pl, &nb.region, out.bytes, out.length, &meta));
     HH_ASSERT_EQ_INT(hh_ring_mac_poll(&nb.drv), 1);
+    HH_ASSERT_EQ_INT(nb.drv.st.rx_slot_unknown, 1);               /* the fake PL set no valid-slot bit */
+    HH_ASSERT_EQ_INT(nb.drv.st.rx_slot_seen, 1);                  /* only slot 0 was reported */
+    HH_ASSERT_EQ_INT(nb.drv.st.rx_slot_last, 0);
     HH_ASSERT_EQ_INT(nb.n_got, 1);
     HH_ASSERT_EQ_INT(nb.got[0].src, A);
     HH_ASSERT_EQ_INT(nb.got[0].len, sizeof pay);
@@ -227,6 +262,68 @@ static void test_rx_drops(void)
     HH_ASSERT_EQ_INT(hh_ring_view_used(&nb.region.rx), 0);
 }
 
+/* Fixed-width mode: the ring frame is the PDU, zeros, and the PDU length in the last two bytes. */
+static void test_fixed_width(void)
+{
+    enum { W = 100 };
+    uint8_t pay[20], pdu[W - 1];
+    uint16_t own = 0;
+    fake_pl_sent_t out;
+    hh_ring_tx_desc_t d;
+    hh_ring_slot_t s;
+    hh_slot_pos_t pos = { 0 };
+    hh_ring_rx_desc_t meta = { .slot_in_frame = 0, .superframe = 0 };
+
+    reset(16);
+    HH_ASSERT_ERR(hh_ring_mac_set_width(NULL, W), HH_ERR_INVAL);
+    HH_ASSERT_ERR(hh_ring_mac_set_width(&na.drv, 3), HH_ERR_INVAL);
+    HH_ASSERT_ERR(hh_ring_mac_set_width(&na.drv, SLOT_SIZE + 1), HH_ERR_INVAL);
+    HH_ASSERT_OK(hh_ring_mac_set_width(&na.drv, W));
+    HH_ASSERT_OK(hh_ring_mac_set_width(&nb.drv, W));
+    na.slot.cfg.capacity = W - 2;
+
+    for (unsigned i = 0; i < sizeof pay; i++) pay[i] = (uint8_t)(0xC0 + i);
+    hh_mac_send(&na.mac, HH_FRAME_DATA, HH_MAC_CLASS_DATA, B, 0, pay, sizeof pay);
+    run_ms(&na, 1);
+
+    HH_ASSERT_OK(peek_tx(&na, &d));
+    HH_ASSERT_EQ_INT(d.length, W);                              /* always the full width */
+    HH_ASSERT_EQ_INT(d.traffic_class, HH_RING_CLASS_DATA);
+    hh_ring_consume_peek(&na.region.tx, &s);
+    unsigned plen = s.frame[W - 2] | (s.frame[W - 1] << 8);
+    HH_ASSERT(plen > sizeof pay && plen <= W - 2);
+    HH_ASSERT_EQ_INT(s.frame[plen], 0);                         /* zeros between PDU and trailer */
+    HH_ASSERT_EQ_INT(s.frame[W - 3], 0);
+
+    HH_ASSERT_OK(fake_pl_transmit(&na.pl, &na.region, 0, 1, &own, 1, &out));
+    t_now = EPOCH + FRAME_MS;
+    HH_ASSERT_OK(fake_pl_receive(&nb.pl, &nb.region, out.bytes, out.length, &meta));
+    HH_ASSERT_EQ_INT(hh_ring_mac_poll(&nb.drv), 1);
+    HH_ASSERT_EQ_INT(nb.n_got, 1);
+    HH_ASSERT_EQ_INT(nb.got[0].len, sizeof pay);
+    HH_ASSERT(memcmp(nb.got[0].payload, pay, sizeof pay) == 0);
+
+    /* A PDU over width - 2 is refused. */
+    memset(pdu, 0, sizeof pdu);
+    HH_ASSERT(!hh_ring_mac_tx(&na.drv, &pos, pdu, W - 1));
+    HH_ASSERT_EQ_INT(na.drv.st.tx_too_big, 1);
+
+    /* A frame of another width, and a trailer longer than the frame, are dropped and counted. */
+    hh_ring_produce_begin(&nb.region.rx, &s);
+    meta.length = W - 4;
+    hh_ring_rx_desc_write(s.desc, &meta);
+    hh_ring_produce_commit(&nb.region.rx, &s, HH_RING_RX_CRC_OK);
+    hh_ring_produce_begin(&nb.region.rx, &s);
+    memset(s.frame, 0, W);
+    s.frame[W - 2] = W - 1;                                     /* length W - 1 does not fit */
+    meta.length = W;
+    hh_ring_rx_desc_write(s.desc, &meta);
+    hh_ring_produce_commit(&nb.region.rx, &s, HH_RING_RX_CRC_OK);
+    HH_ASSERT_EQ_INT(hh_ring_mac_poll(&nb.drv), 0);
+    HH_ASSERT_EQ_INT(nb.drv.st.rx_bad_width, 2);
+    HH_ASSERT_EQ_INT(hh_ring_view_used(&nb.region.rx), 0);
+}
+
 /* Bad arguments are refused. */
 static void test_args(void)
 {
@@ -244,9 +341,11 @@ static void test_args(void)
 HH_TEST_MAIN_BEGIN("ring_mac")
     HH_RUN(test_tx_descriptor);
     HH_RUN(test_class_is_most_urgent);
+    HH_RUN(test_dscp_reaches_ring_class);
     HH_RUN(test_target_wraps_superframe);
     HH_RUN(test_tx_ring_full);
     HH_RUN(test_end_to_end);
     HH_RUN(test_rx_drops);
+    HH_RUN(test_fixed_width);
     HH_RUN(test_args);
 HH_TEST_MAIN_END()

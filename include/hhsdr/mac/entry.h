@@ -89,6 +89,10 @@ typedef struct {
     uint8_t  apply_lead;     /* superframes from the grant to the apply-at superframe */
     uint8_t  t_confirm;      /* superframes after apply-at before an unused grant lapses */
     uint8_t  n_leave;        /* superframes in which a leaving radio sends its leave */
+    uint8_t  n_found;        /* superframes of silence before the radio founds a net, 0 = never; > n_listen */
+    uint8_t  found_jitter;   /* the radio adds 0 to found_jitter superframes of its own to n_found */
+    uint8_t  t_age;          /* superframes without a burst from a slot owner before it is aged out, 0 = never */
+    uint8_t  t_quarantine;   /* superframes an aged-out slot stays unused */
 } hh_entry_params_t;
 
 /* Values still to be decided are marked TODO in entry.c. */
@@ -102,8 +106,25 @@ typedef enum {
     HH_ENTRY_GRANTED,        /* grant accepted, waiting for the apply-at superframe */
     HH_ENTRY_HOLDOFF,        /* gave up, waiting before a new episode */
     HH_ENTRY_REFUSED,        /* rejected for good, until the operator acts */
-    HH_ENTRY_MEMBER          /* owns slots, answers requests */
+    HH_ENTRY_MEMBER,         /* owns slots, answers requests */
+    HH_ENTRY_FOUNDER         /* founded a net, owns no slot yet; the slot claim is not defined (U-23) */
 } hh_entry_state_t;
+
+/* How one join request ended. */
+typedef enum {
+    HH_ENTRY_ATTEMPT_NONE = 0,
+    HH_ENTRY_ATTEMPT_GRANTED,
+    HH_ENTRY_ATTEMPT_NO_GRANT,   /* collision, lost grant or no member answered: the joiner cannot tell which */
+    HH_ENTRY_ATTEMPT_GAVE_UP     /* no grant, and the last cycle is over */
+} hh_entry_outcome_t;
+
+/* The last finished join request. seq counts finished requests, so a poller sees each one once. */
+typedef struct {
+    uint32_t           seq;
+    uint8_t            attempt;   /* request number in this episode, as in the request command */
+    uint32_t           backoff;   /* back-off value drawn before this request */
+    hh_entry_outcome_t outcome;
+} hh_entry_attempt_t;
 
 typedef struct {
     /* Joining side. Slots are absolute slot numbers. */
@@ -126,7 +147,10 @@ typedef struct {
     uint32_t table_full;
     uint32_t lapsed_grants;
     uint32_t bad_commands;
+    uint32_t wrong_slot;     /* requests heard outside an entry slot, with a known receive slot */
     uint32_t unknown_commands;
+    uint32_t aged_out;       /* slot owners dropped after t_age */
+    uint32_t conflicts;      /* own slots given up to a lower node id */
 } hh_entry_stats_t;
 
 typedef struct {
@@ -148,6 +172,9 @@ typedef struct {
     uint64_t claims;
     uint32_t release_at;     /* 0 = none */
     uint64_t release_slots;
+    uint32_t last_sf;        /* superframe of the last burst heard */
+    bool     aged;           /* silent too long: the slots are in quarantine until free_sf */
+    uint32_t free_sf;
     bool     used;
 } hh_entry_peer_t;
 
@@ -157,6 +184,10 @@ typedef struct {
     uint64_t            own_slots;
     bool                failed;
     hh_mac_entry_fail_t fail_reason;
+    uint8_t             n_released;                      /* members whose leave took effect in this call */
+    uint16_t            released[HH_ENTRY_PEERS_MAX];    /* on-air addresses of those members */
+    bool                found;       /* this radio founded a net: the founder is node_id */
+    uint32_t            found_sf;    /* the founding superframe */
 } hh_entry_act_t;
 
 struct hh_entry {
@@ -169,12 +200,19 @@ struct hh_entry {
     uint64_t          valid;        /* slots of the frame */
     uint64_t          entry_slots;
     uint32_t          rng;
+    uint32_t          rng_found;    /* own generator, so founding does not shift the back-off draws */
+    uint64_t          found_wait;   /* slots of silence before founding, jitter included */
+    uint64_t          found_at;     /* slot at which the radio founds, 0 = not armed */
     hh_entry_state_t  state;
     uint64_t          own;
+    uint64_t          lost;         /* own slots another radio with a lower id also claims */
     /* Joining side. */
     uint64_t          busy;         /* slots heard in use */
     uint64_t          listen_end, deadline, holdoff_end;
     uint32_t          backoff;
+    uint32_t          drawn;        /* the back-off value as drawn, before it counts down */
+    bool              attempt_open; /* a request is sent and its outcome is not yet logged */
+    hh_entry_attempt_t last_attempt;
     uint32_t          req_id;
     bool              req_out;
     uint8_t           be, tries, cycles, attempt;
@@ -199,6 +237,9 @@ hh_status_t hh_entry_init(hh_entry_t *e, const hh_entry_params_t *p, const hh_sl
                           uint32_t seed);
 
 hh_entry_state_t hh_entry_state(const hh_entry_t *e);
+
+/* Name of an attempt outcome for logs: granted, no_grant or gave_up. */
+const char *hh_entry_outcome_name(hh_entry_outcome_t o);
 
 /* Starts a new entry episode. Only from OFF or REFUSED. */
 hh_status_t hh_entry_join(hh_entry_t *e, const hh_slot_pos_t *pos);
@@ -226,6 +267,12 @@ bool hh_entry_next_command(hh_entry_t *e, const hh_slot_pos_t *pos, uint16_t bod
 
 /* An own-slot PDU was sent: the first one after joining is the confirmation. */
 void hh_entry_on_own_tx(hh_entry_t *e, const hh_slot_pos_t *pos);
+
+/* The allocator gave this radio a new slot set. Only a member that is not leaving takes it. */
+void hh_entry_set_own(hh_entry_t *e, uint64_t own);
+
+/* Slots held by grants that the joining radio has not yet confirmed with its first burst. */
+uint64_t hh_entry_provisional(const hh_entry_t *e);
 
 /* Slot bitmap of L bytes, bit n of the mask = bit n of the byte string. */
 uint64_t hh_entry_mask_from_bytes(const uint8_t *b, unsigned n);
